@@ -1168,6 +1168,8 @@ def load_signature_settings(app):
 DELIVERY_CFG_FILE = os.path.join(APP_DIR, "delivery_config.json")
 WA_SESSION_DIR = os.path.join(APP_DIR, "wa_session")
 MAIL_SESSION_DIR = os.path.join(APP_DIR, "mail_session")
+WA_USAGE_FILE = os.path.join(APP_DIR, "wa_daily_usage.json")
+WA_OPTOUT_FILE = os.path.join(APP_DIR, "wa_optout_list.txt")
 
 
 def _dpapi_protect(plaintext: str) -> str:
@@ -2463,6 +2465,397 @@ class DirectDeliveryManager:
 
 
 
+
+    # -----------------------------------------------------------------
+    # SAFE WHATSAPP BULK / CAMPAIGN ENGINE (ANTI-BAN SAFEGUARDS)
+    # -----------------------------------------------------------------
+    WARMUP_PRESETS = {
+        "Warm-Up Day 1-3 (Safe: Max 30/day, 25-45s)": {"daily_cap": 30, "session_cap": 15, "min_delay": 25, "max_delay": 45, "batch_size": 8, "pause_mins": 8},
+        "Ramp-Up Day 4-7 (Moderate: Max 80/day, 18-32s)": {"daily_cap": 80, "session_cap": 30, "min_delay": 18, "max_delay": 32, "batch_size": 12, "pause_mins": 6},
+        "Trusted Account 14+ Days (Max 200/day, 15-25s)": {"daily_cap": 200, "session_cap": 50, "min_delay": 15, "max_delay": 25, "batch_size": 15, "pause_mins": 5},
+        "Custom Safety Settings": {"daily_cap": 500, "session_cap": 50, "min_delay": 12, "max_delay": 22, "batch_size": 15, "pause_mins": 5},
+    }
+
+    @staticmethod
+    def get_wa_daily_usage(date_str: str = None) -> int:
+        from datetime import date as _dt_date
+        today_s = date_str or _dt_date.today().isoformat()
+        try:
+            if os.path.exists(WA_USAGE_FILE):
+                with open(WA_USAGE_FILE, "r", encoding="utf-8") as f:
+                    d = json.load(f)
+                if d.get("date") == today_s:
+                    return max(0, int(d.get("count", 0)))
+        except Exception:
+            pass
+        return 0
+
+    @staticmethod
+    def save_wa_daily_usage(count: int, date_str: str = None):
+        from datetime import date as _dt_date
+        today_s = date_str or _dt_date.today().isoformat()
+        try:
+            os.makedirs(APP_DIR, exist_ok=True)
+            with open(WA_USAGE_FILE, "w", encoding="utf-8") as f:
+                json.dump({"date": today_s, "count": max(0, int(count))}, f, indent=2)
+        except Exception as e:
+            logger.debug(f"save_wa_daily_usage warning: {e}")
+
+    @classmethod
+    def increment_wa_daily_usage(cls, date_str: str = None) -> int:
+        nxt = cls.get_wa_daily_usage(date_str) + 1
+        cls.save_wa_daily_usage(nxt, date_str)
+        return nxt
+
+    @staticmethod
+    def load_wa_optout_set() -> set:
+        res = set()
+        try:
+            if os.path.exists(WA_OPTOUT_FILE):
+                with open(WA_OPTOUT_FILE, "r", encoding="utf-8", errors="ignore") as f:
+                    for line in f:
+                        d = re.sub(r"\D", "", line.strip()).lstrip("0")
+                        if len(d) >= 8:
+                            res.add(d)
+        except Exception:
+            pass
+        return res
+
+    @staticmethod
+    def save_wa_optout_set(digits_set: set):
+        try:
+            os.makedirs(APP_DIR, exist_ok=True)
+            cleaned = sorted({re.sub(r"\D", "", str(x)).lstrip("0") for x in digits_set if len(re.sub(r"\D", "", str(x)).lstrip("0")) >= 8})
+            with open(WA_OPTOUT_FILE, "w", encoding="utf-8") as f:
+                f.write("\n".join(cleaned) + ("\n" if cleaned else ""))
+        except Exception as e:
+            logger.debug(f"save_wa_optout_set warning: {e}")
+
+    @classmethod
+    def add_wa_optout(cls, raw_phone: str, default_cc: str = "91"):
+        try:
+            digits = cls.normalize_phone(raw_phone, default_cc)
+        except Exception:
+            digits = re.sub(r"\D", "", str(raw_phone or "")).lstrip("0")
+        if len(digits) >= 8:
+            cur = cls.load_wa_optout_set()
+            cur.add(digits)
+            cls.save_wa_optout_set(cur)
+
+    @classmethod
+    def parse_wa_recipients(cls, raw_text: str, default_cc: str = "91") -> tuple:
+        """
+        Parse newline/comma/tab/pipe separated phone list or 'number, name' pairs.
+        Returns (valid_list, invalid_list), deduplicating valid numbers while preserving order.
+        """
+        valid = []
+        invalid = []
+        seen = set()
+        lines = [ln.strip() for ln in re.split(r"[\r\n]+", raw_text or "") if ln.strip()]
+        for ln in lines:
+            if "|" in ln or "\t" in ln:
+                parts = [p.strip() for p in re.split(r"[|\t]", ln, maxsplit=1)]
+                candidates = [ln]
+            elif "," in ln:
+                # Could be 'number, Name' OR 'num1, num2, num3'
+                comma_parts = [p.strip() for p in ln.split(",") if p.strip()]
+                if len(comma_parts) == 2 and sum(ch.isdigit() for ch in comma_parts[0]) >= 7 and sum(ch.isalpha() for ch in comma_parts[1]) > 0:
+                    candidates = [ln]
+                else:
+                    candidates = comma_parts
+            else:
+                candidates = [ln]
+
+            for item in candidates:
+                raw_num = item
+                rec_name = ""
+                if "|" in item or "\t" in item:
+                    p0, p1 = [x.strip() for x in re.split(r"[|\t]", item, maxsplit=1)]
+                    if sum(ch.isdigit() for ch in p1) > sum(ch.isdigit() for ch in p0):
+                        raw_num, rec_name = p1, p0
+                    else:
+                        raw_num, rec_name = p0, p1
+                elif "," in item:
+                    p0, p1 = [x.strip() for x in item.split(",", 1)]
+                    if sum(ch.isdigit() for ch in p1) > sum(ch.isdigit() for ch in p0):
+                        raw_num, rec_name = p1, p0
+                    else:
+                        raw_num, rec_name = p0, p1
+                try:
+                    digits = cls.normalize_phone(raw_num, default_cc)
+                    if digits not in seen:
+                        seen.add(digits)
+                        valid.append({"phone": digits, "name": rec_name, "raw": raw_num})
+                except Exception as ex:
+                    invalid.append((raw_num, str(ex)))
+        return valid, invalid
+
+    @staticmethod
+    def apply_spintax_and_vars(text: str, recipient: dict = None) -> str:
+        """Resolve {name}/{mobile}/{phone} variables and nested {A|B|C} spintax cleanly."""
+        import random as _rand
+        out = str(text or "")
+        rec = recipient or {}
+        name_val = (rec.get("name") or "").strip() or "Customer"
+        phone_val = (rec.get("phone") or rec.get("raw") or "").strip()
+        out = re.sub(r"\{\s*name\s*\}", name_val, out, flags=re.IGNORECASE)
+        out = re.sub(r"\{\s*(?:mobile|phone)\s*\}", phone_val, out, flags=re.IGNORECASE)
+        pat = re.compile(r"\{([^{}]*)\}")
+        for _ in range(10):
+            if not pat.search(out):
+                break
+            out = pat.sub(lambda m: _rand.choice(m.group(1).split("|")), out)
+        return out
+
+    @classmethod
+    def send_whatsapp_bulk_item(
+        cls,
+        phone: str,
+        message_text: str,
+        file_path: str = "",
+        cfg: dict = None,
+        simulate_typing: bool = True,
+        respect_optout: bool = True,
+        check_chat_stop: bool = True,
+        status_cb=None,
+    ) -> tuple:
+        """
+        Send a single WhatsApp message (text-only OR with file attachment) cleanly inside
+        existing invisible Chrome/Edge CDP profile with anti-ban human pacing and STOP detection.
+        Returns (digits, 'SENT'). Raises RuntimeError('SKIP_OPTOUT: ...') when skipped.
+        """
+        import random as _rand
+        cfg = cfg or cls.load_config()
+        digits = cls.normalize_phone(phone, cfg.get("wa_country_code", "91"))
+        if respect_optout and digits in cls.load_wa_optout_set():
+            raise RuntimeError(f"SKIP_OPTOUT: +{digits} is on your Opt-Out / STOP list.")
+
+        has_file = bool(file_path and os.path.isfile(file_path))
+        if file_path and not has_file:
+            raise FileNotFoundError(f"Attachment file not found: {file_path}")
+
+        target_url = f"https://web.whatsapp.com/send?phone={digits}"
+        if status_cb:
+            status_cb(f"Opening chat +{digits}...")
+
+        port, tabs = cls._ensure_cdp_browser(WA_SESSION_DIR, target_url, hide_offscreen=True)
+        target_tab = next(
+            (t for t in tabs if t.get("type") == "page" and "whatsapp" in (t.get("url") or "").lower()),
+            next((t for t in tabs if t.get("type") == "page"), None),
+        )
+        if not target_tab or not target_tab.get("webSocketDebuggerUrl"):
+            raise RuntimeError("Could not attach to WhatsApp Web tab. Click '1-Time QR Login' first.")
+
+        cdp = _MiniCdpClient(target_tab["webSocketDebuggerUrl"], timeout=15.0)
+        try:
+            cdp.call("Runtime.enable")
+            cdp.call("DOM.enable")
+
+            spa_res = cdp.call(
+                "Runtime.evaluate",
+                {
+                    "expression": f"""(() => {{
+                        const onWa = location.hostname === 'web.whatsapp.com';
+                        const loaded = !!document.querySelector('#side');
+                        if (onWa && loaded) {{
+                            const oldClose = document.querySelector('[aria-label="Close"][role="button"], button[aria-label="Close"]');
+                            if (oldClose && document.querySelector('[data-testid="send"], span[data-icon="wds-ic-send-filled"]')) {{
+                                oldClose.click();
+                            }}
+                            const a = document.createElement('a');
+                            a.href = {json.dumps(target_url)};
+                            a.style.display = 'none';
+                            document.body.appendChild(a);
+                            a.click();
+                            setTimeout(() => a.remove(), 200);
+                            return 'SPA_JUMP';
+                        }}
+                        return onWa ? 'LOADING_WA' : 'NEED_NAV';
+                    }})()""",
+                    "returnByValue": True,
+                },
+            )
+            nav_mode = (spa_res.get("result") or {}).get("value", "NEED_NAV")
+            if nav_mode == "NEED_NAV":
+                cdp.call("Page.enable")
+                cdp.call("Page.navigate", {"url": target_url})
+            elif nav_mode == "SPA_JUMP":
+                time.sleep(0.95)
+
+            state = "LOADING"
+            wait_end = time.time() + 40.0
+            retried_hard_nav = False
+            start_ts = time.time()
+            modal_seen_at = None
+            while time.time() < wait_end:
+                res = cdp.call(
+                    "Runtime.evaluate",
+                    {
+                        "expression": """(() => {
+                            if (document.querySelector('canvas[aria-label*="Scan"], [data-ref] canvas')) return 'QR';
+                            const pop = document.querySelector('div[data-animate-modal-popup="true"]');
+                            const bodyTxt = (pop ? pop.innerText : ((document.body && document.body.innerText) || ''));
+                            if (/phone number shared via url is invalid|url is invalid/i.test(bodyTxt)) {
+                                if (pop) { const ok = pop.querySelector('button'); if (ok) ok.click(); }
+                                return 'INVALID_PHONE';
+                            }
+                            if (pop && /starting chat/i.test(bodyTxt)) return 'STARTING_MODAL';
+                            const main = document.querySelector('#main');
+                            const box = document.querySelector('#main footer div[contenteditable="true"], footer div[contenteditable="true"]');
+                            if (main && box) return 'READY';
+                            return 'LOADING';
+                        })()""",
+                        "returnByValue": True,
+                    },
+                )
+                state = (res.get("result") or {}).get("value", "LOADING")
+                if state in ("READY", "QR", "INVALID_PHONE"):
+                    break
+                if state == "STARTING_MODAL":
+                    if modal_seen_at is None:
+                        modal_seen_at = time.time()
+                    elif (time.time() - modal_seen_at) > 15.0:
+                        cdp.call(
+                            "Runtime.evaluate",
+                            {
+                                "expression": """(() => {
+                                    const b = [...document.querySelectorAll('button, div[role="button"]')].find(el => (el.innerText || '').trim().toLowerCase() === 'cancel');
+                                    if (b) b.click();
+                                })()"""
+                            },
+                        )
+                        raise RuntimeError("Stuck on Starting Chat")
+                else:
+                    modal_seen_at = None
+                if nav_mode == "SPA_JUMP" and not retried_hard_nav and (time.time() - start_ts) > 4.5:
+                    retried_hard_nav = True
+                    cdp.call("Page.enable")
+                    cdp.call("Page.navigate", {"url": target_url})
+                time.sleep(0.28)
+
+            if state == "QR":
+                try:
+                    cdp.close()
+                except Exception:
+                    pass
+                cls._terminate_profile_browser(WA_SESSION_DIR)
+                cls.launch_whatsapp_login()
+                raise RuntimeError("1-time WhatsApp QR login required. Scan QR in the opened window and retry.")
+            if state == "INVALID_PHONE":
+                raise ValueError("Invalid / Unregistered Number")
+            if state != "READY":
+                raise TimeoutError("Chat input did not appear in time (60s)")
+
+            # Check last incoming replies for STOP / Unsubscribe BEFORE messaging
+            if check_chat_stop:
+                stop_chk = cdp.call(
+                    "Runtime.evaluate",
+                    {
+                        "expression": """(() => {
+                            const msgs = [...document.querySelectorAll('#main div.message-in')].slice(-3);
+                            for (const m of msgs) {
+                                const t = (m.innerText || '').trim().toLowerCase();
+                                if (/\b(stop|unsubscribe|opt out|optout|dont message|don't message|block)\b/.test(t) && t.length < 60) {
+                                    return t;
+                                }
+                            }
+                            return '';
+                        })()""",
+                        "returnByValue": True,
+                    },
+                )
+                stop_txt = (stop_chk.get("result") or {}).get("value") or ""
+                if stop_txt:
+                    cls.add_wa_optout(digits, cfg.get("wa_country_code", "91"))
+                    raise RuntimeError(f"SKIP_OPTOUT: Contact previously replied '{stop_txt[:24]}' — added to Opt-Out list.")
+
+            if has_file:
+                cdp.close()
+                cls.send_whatsapp_direct(file_path, digits, caption=message_text, cfg=cfg, status_cb=status_cb)
+                return digits, "SENT"
+
+            # Text-only send with human-like pacing & Input.insertText word chunks (triggers natural typing indicator)
+            if status_cb:
+                status_cb(f"Typing message to +{digits}...")
+
+            focus_res = cdp.call(
+                "Runtime.evaluate",
+                {
+                    "expression": """(() => {
+                        const box = document.querySelector('#main footer div[contenteditable="true"]') || document.querySelector('footer div[contenteditable="true"]');
+                        if (!box) return false;
+                        box.focus();
+                        document.execCommand('selectAll', false, null);
+                        document.execCommand('delete', false, null);
+                        return true;
+                    })()""",
+                    "returnByValue": True,
+                },
+            )
+            if not (focus_res.get("result") or {}).get("value"):
+                raise RuntimeError("Could not focus WhatsApp message box.")
+
+            lines = str(message_text or "").splitlines()
+            if simulate_typing:
+                # Natural human typing pause before starting (0.8-1.8s)
+                time.sleep(_rand.uniform(0.8, 1.8))
+            for li, ln in enumerate(lines):
+                if ln:
+                    words = re.findall(r"\S+\s*", ln) or [ln]
+                    for chunk in words:
+                        cdp.call("Input.insertText", {"text": chunk})
+                        if simulate_typing:
+                            time.sleep(_rand.uniform(0.05, 0.14))
+                if li < len(lines) - 1:
+                    cdp.call("Input.dispatchKeyEvent", {"type": "keyDown", "key": "Enter", "code": "Enter", "windowsVirtualKeyCode": 13, "modifiers": 8})
+                    cdp.call("Input.dispatchKeyEvent", {"type": "keyUp", "key": "Enter", "code": "Enter", "windowsVirtualKeyCode": 13, "modifiers": 8})
+                    if simulate_typing:
+                        time.sleep(_rand.uniform(0.08, 0.22))
+
+            if simulate_typing:
+                time.sleep(_rand.uniform(0.45, 1.1))
+
+            send_res = cdp.call(
+                "Runtime.evaluate",
+                {
+                    "expression": """(() => {
+                        const btn = document.querySelector('#main button[aria-label="Send"], button[aria-label="Send"], [data-testid="send"], span[data-icon="wds-ic-send-filled"], span[data-icon="send"]');
+                        const b = btn ? (btn.closest('button, [role="button"]') || btn) : null;
+                        if (b) {
+                            const r = b.getBoundingClientRect();
+                            b.click();
+                            return JSON.stringify({ok: true, x: r.left + r.width / 2, y: r.top + r.height / 2});
+                        }
+                        return JSON.stringify({ok: false});
+                    })()""",
+                    "returnByValue": True,
+                },
+            )
+            s_info = json.loads((send_res.get("result") or {}).get("value") or "{}")
+            if s_info.get("ok") and s_info.get("x", 0) > 0:
+                time.sleep(0.35)
+                # Ensure input cleared; otherwise dispatch native Enter
+                chk_empty = cdp.call(
+                    "Runtime.evaluate",
+                    {"expression": "((document.querySelector('#main footer div[contenteditable=true]') || {}).innerText || '').trim().length", "returnByValue": True},
+                )
+                if int((chk_empty.get("result") or {}).get("value") or 0) > 0:
+                    sx, sy = float(s_info["x"]), float(s_info["y"])
+                    cdp.call("Input.dispatchMouseEvent", {"type": "mousePressed", "x": sx, "y": sy, "button": "left", "clickCount": 1})
+                    cdp.call("Input.dispatchMouseEvent", {"type": "mouseReleased", "x": sx, "y": sy, "button": "left", "clickCount": 1})
+            else:
+                cdp.call("Input.dispatchKeyEvent", {"type": "keyDown", "key": "Enter", "code": "Enter", "windowsVirtualKeyCode": 13})
+                cdp.call("Input.dispatchKeyEvent", {"type": "keyUp", "key": "Enter", "code": "Enter", "windowsVirtualKeyCode": 13})
+
+            time.sleep(0.9)
+            return digits, "SENT"
+        finally:
+            try:
+                cdp.close()
+            except Exception:
+                pass
+
+
 # =====================================================================
 # 0.46. 3D DARK-GLASS & LIGHT-GLASS CURVED ANIMATED UI THEME ENGINE
 # =====================================================================
@@ -3349,7 +3742,7 @@ def apply_ui_theme(widget, mode: str = None):
                 rel = str(base.get("relief", "")).lower()
                 if cls_name == "Frame" and rel in ("raised", "groove", "solid", "ridge"):
                     _attach_curved_card_skin(widget, "light")
-                elif cls_name in ("Entry", "Text", "Listbox"):
+                elif cls_name in ("Entry", "Text", "Listbox", "Spinbox"):
                     widget.configure(highlightbackground="#cbd5e1", highlightcolor="#2563eb", highlightthickness=1)
                 elif cls_name == "TButton":
                     _attach_button_hover_animation(widget)
@@ -17779,6 +18172,556 @@ class TransparentPngFrame(tk.Frame):
 
 
 
+
+# =====================================================================
+# WHATSAPP BULK RESULTS & SAFE CAMPAIGN PANEL (7" TO 17"+ RESPONSIVE)
+# =====================================================================
+class WhatsAppBulkResultsDialog:
+    """Results dialog showing Sent, Skipped (Opt-Out), and Failed recipients cleanly."""
+    def __init__(self, parent, success_list, skipped_list, failed_list):
+        self.dialog = tk.Toplevel(parent)
+        self.dialog.title("📊 WhatsApp Campaign Sending Results")
+        _apply_responsive_window(self.dialog, 620, 620, 340, 280)
+        self.dialog.transient(parent)
+        apply_app_icon(self.dialog)
+
+        outer = tk.Frame(self.dialog, bg="#F1F5F9", padx=12, pady=10)
+        outer.pack(fill=tk.BOTH, expand=True)
+
+        btn_bot = tk.Frame(outer, bg="#F1F5F9", pady=4)
+        btn_bot.pack(side=tk.BOTTOM, fill=tk.X, pady=(8, 0))
+        ttk.Button(btn_bot, text="Close", style="Primary3D.TButton", command=self.dialog.destroy).pack(side=tk.RIGHT)
+
+        body = tk.Frame(outer, bg="#F1F5F9")
+        body.pack(side=tk.TOP, fill=tk.BOTH, expand=True)
+        sc, _ = _make_scrollable_frame(body, bg="#F1F5F9", padx=4, pady=4)
+
+        c1 = tk.Frame(sc, bg="#FFFFFF", relief=tk.RAISED, bd=1, padx=10, pady=8)
+        c1.pack(fill=tk.X, pady=(0, 8))
+        tk.Label(c1, text=f"✅ Successfully Sent ({len(success_list)}):", font=get_sys_font(9, "bold"), fg="#047857", bg="#FFFFFF").pack(anchor=tk.W)
+        t1 = tk.Text(c1, height=6, font=get_sys_font(8), bg="#F8FAFC", bd=1, relief=tk.SOLID)
+        t1.pack(fill=tk.X, pady=(4, 0))
+        t1.insert("1.0", "\n".join(success_list) if success_list else "No successful messages yet.")
+        t1.config(state=tk.DISABLED)
+
+        c2 = tk.Frame(sc, bg="#FFFFFF", relief=tk.RAISED, bd=1, padx=10, pady=8)
+        c2.pack(fill=tk.X, pady=(0, 8))
+        tk.Label(c2, text=f"🚫 Skipped — Opt-Out / STOP List ({len(skipped_list)}):", font=get_sys_font(9, "bold"), fg="#B45309", bg="#FFFFFF").pack(anchor=tk.W)
+        t2 = tk.Text(c2, height=4, font=get_sys_font(8), bg="#F8FAFC", bd=1, relief=tk.SOLID)
+        t2.pack(fill=tk.X, pady=(4, 0))
+        t2.insert("1.0", "\n".join(f"{n}  -->  {r}" for n, r in skipped_list) if skipped_list else "None skipped.")
+        t2.config(state=tk.DISABLED)
+
+        c3 = tk.Frame(sc, bg="#FFFFFF", relief=tk.RAISED, bd=1, padx=10, pady=8)
+        c3.pack(fill=tk.X)
+        tk.Label(c3, text=f"❌ Failed to Send ({len(failed_list)}):", font=get_sys_font(9, "bold"), fg="#DC2626", bg="#FFFFFF").pack(anchor=tk.W)
+        t3 = tk.Text(c3, height=6, font=get_sys_font(8), bg="#F8FAFC", bd=1, relief=tk.SOLID)
+        t3.pack(fill=tk.X, pady=(4, 0))
+        t3.insert("1.0", "\n".join(f"{n}  -->  {r}" for n, r in failed_list) if failed_list else "No failures.")
+        t3.config(state=tk.DISABLED)
+
+
+class WhatsAppBulkFrame(tk.Frame):
+    """Anti-Ban Paced WhatsApp Bulk Message & File Campaign Sender (Chrome CDP + 1-Time QR)."""
+
+    def __init__(self, parent, main_app=None):
+        super().__init__(parent, bg="#F1F5F9")
+        self.main_app = main_app
+        self.message_history = []
+        self.is_sending = False
+        self._stop_flag = False
+        self.success_numbers = []
+        self.skipped_numbers = []
+        self.failed_numbers = []
+
+        cfg = DirectDeliveryManager.load_config()
+        self.cc_var = tk.StringVar(value=cfg.get("wa_country_code", "91"))
+        self.preset_var = tk.StringVar(value="Warm-Up Day 1-3 (Safe: Max 30/day, 25-45s)")
+        p0 = DirectDeliveryManager.WARMUP_PRESETS[self.preset_var.get()]
+        self.daily_cap_var = tk.IntVar(value=p0["daily_cap"])
+        self.session_cap_var = tk.IntVar(value=p0["session_cap"])
+        self.min_delay_var = tk.IntVar(value=p0["min_delay"])
+        self.max_delay_var = tk.IntVar(value=p0["max_delay"])
+        self.batch_size_var = tk.IntVar(value=p0["batch_size"])
+        self.pause_mins_var = tk.IntVar(value=p0["pause_mins"])
+        self.attach_path_var = tk.StringVar(value="")
+        self.history_var = tk.StringVar(value="-- Choose a previous message --")
+        self.add_optout_footer_var = tk.BooleanVar(value=True)
+        self.check_stop_reply_var = tk.BooleanVar(value=True)
+        self.simulate_typing_var = tk.BooleanVar(value=True)
+
+        self._build_ui()
+        self.update_daily_ui()
+        self.update_count()
+
+    def _build_ui(self):
+        left_outer, _, right, pane_w = _make_responsive_split(
+            self, preferred_width=455, min_w=245, max_ratio=0.43, scrollable=False, bg="#FFFFFF"
+        )
+
+        # Pinned bottom controls (always visible on 7"-17"+ screens)
+        bot = tk.Frame(left_outer, bg="#FFFFFF", padx=10, pady=6)
+        bot.pack(side=tk.BOTTOM, fill=tk.X)
+
+        self.progress = ttk.Progressbar(bot, mode="determinate", value=0)
+        self.progress.pack(fill=tk.X, pady=(0, 4))
+
+        self.lbl_status = tk.Label(
+            bot,
+            text="Ready. Link WhatsApp once via QR Login, then click Start.",
+            font=get_sys_font(8, "bold"),
+            fg="#047857",
+            bg="#FFFFFF",
+            wraplength=max(210, pane_w - 24),
+            justify="left",
+        )
+        self.lbl_status.pack(anchor=tk.W, pady=(0, 5))
+
+        btn_row1 = tk.Frame(bot, bg="#FFFFFF")
+        btn_row1.pack(fill=tk.X, pady=(0, 4))
+        self.btn_start = ttk.Button(btn_row1, text="🚀 Start Safe Send", style="Primary3D.TButton", command=self.start_sending)
+        self.btn_start.pack(side=tk.LEFT, fill=tk.X, expand=True, padx=(0, 3))
+        self.btn_stop = ttk.Button(btn_row1, text="🛑 Stop", style="Tool3D.TButton", state=tk.DISABLED, command=self.stop_sending)
+        self.btn_stop.pack(side=tk.RIGHT, fill=tk.X, expand=True, padx=(3, 0))
+
+        btn_row2 = tk.Frame(bot, bg="#FFFFFF")
+        btn_row2.pack(fill=tk.X)
+        ttk.Button(btn_row2, text="📊 Results", style="Tool3D.TButton", command=self.show_results).pack(side=tk.LEFT, fill=tk.X, expand=True, padx=(0, 3))
+        ttk.Button(btn_row2, text="🔐 1-Time QR Login", style="Tool3D.TButton", command=self._launch_qr).pack(side=tk.RIGHT, fill=tk.X, expand=True, padx=(3, 0))
+
+        # Scrollable Top Controls
+        left, _ = _make_scrollable_frame(left_outer, bg="#FFFFFF", padx=10, pady=8)
+
+        # Card 1: Daily Usage + Warm-Up Safety Mode
+        c_safe = tk.Frame(left, bg="#EFF6FF", relief=tk.SOLID, bd=1, padx=8, pady=6)
+        c_safe.pack(fill=tk.X, pady=(0, 8))
+        tk.Label(c_safe, text="📲 Safe WhatsApp Campaign & Anti-Ban Guard", font=get_sys_font(10, "bold"), fg="#1E40AF", bg="#EFF6FF").pack(anchor=tk.W)
+        self.lbl_daily_usage = tk.Label(c_safe, text="📊 Daily Usage: 0 / 30", font=get_sys_font(8, "bold"), fg="#0E7490", bg="#EFF6FF")
+        self.lbl_daily_usage.pack(anchor=tk.W, pady=(2, 4))
+
+        tk.Label(c_safe, text="Account Warm-Up / Ban-Safety Tier:", font=get_sys_font(8, "bold"), fg="#1E3A8A", bg="#EFF6FF").pack(anchor=tk.W)
+        cb_pre = ttk.Combobox(
+            c_safe,
+            textvariable=self.preset_var,
+            values=list(DirectDeliveryManager.WARMUP_PRESETS.keys()),
+            state="readonly",
+            font=get_sys_font(8),
+        )
+        cb_pre.pack(fill=tk.X, pady=(2, 4))
+        cb_pre.bind("<<ComboboxSelected>>", self._on_preset_changed)
+
+        tk.Label(
+            c_safe,
+            text="Notice: Message opt-in contacts only. Randomized delays & warm-up caps reduce automated flags, but only Official WhatsApp Cloud API guarantees high-volume compliance.",
+            font=get_sys_font(7, "italic"),
+            fg="#B45309",
+            bg="#EFF6FF",
+            wraplength=max(200, pane_w - 40),
+            justify="left",
+        ).pack(anchor=tk.W)
+
+        # Card 2: Recipients
+        c_num = tk.Frame(left, bg="#F8FAFC", relief=tk.SOLID, bd=1, padx=8, pady=6)
+        c_num.pack(fill=tk.X, pady=(0, 8))
+        num_hdr = tk.Frame(c_num, bg="#F8FAFC")
+        num_hdr.pack(fill=tk.X)
+        tk.Label(num_hdr, text="1. Mobile Numbers (number or number, Name):", font=get_sys_font(8, "bold"), fg="#1E293B", bg="#F8FAFC").pack(side=tk.LEFT)
+        cc_r = tk.Frame(c_num, bg="#F8FAFC")
+        cc_r.pack(fill=tk.X, pady=(3, 4))
+        tk.Label(cc_r, text="Default CC:", font=get_sys_font(8), bg="#F8FAFC").pack(side=tk.LEFT)
+        ttk.Entry(cc_r, textvariable=self.cc_var, width=5, font=get_sys_font(8)).pack(side=tk.LEFT, padx=(4, 8))
+        ttk.Button(cc_r, text="📂 Import CSV/TXT", style="Tool3D.TButton", command=self._import_csv_numbers).pack(side=tk.LEFT, padx=(0, 4))
+        ttk.Button(cc_r, text="🧹 Clear", style="Tool3D.TButton", command=lambda: (self.txt_numbers.delete("1.0", tk.END), self.update_count())).pack(side=tk.RIGHT)
+
+        self.txt_numbers = tk.Text(c_num, height=4, font=get_sys_font(8), bd=1, relief=tk.SOLID)
+        self.txt_numbers.pack(fill=tk.X)
+        self.txt_numbers.insert("1.0", "")
+        self.txt_numbers.bind("<KeyRelease>", lambda _e: self.update_count())
+        self.lbl_count = tk.Label(c_num, text="Total Valid Unique Numbers: 0", font=get_sys_font(8, "bold"), fg="#047857", bg="#F8FAFC")
+        self.lbl_count.pack(anchor=tk.W, pady=(3, 0))
+
+        # Card 3: Spintax Message Composer + History
+        c_msg = tk.Frame(left, bg="#F8FAFC", relief=tk.SOLID, bd=1, padx=8, pady=6)
+        c_msg.pack(fill=tk.X, pady=(0, 8))
+        tk.Label(c_msg, text="2. Message Text (Supports {A|B} Spintax & {name}):", font=get_sys_font(8, "bold"), fg="#1E293B", bg="#F8FAFC").pack(anchor=tk.W)
+        self.cb_history = ttk.Combobox(c_msg, textvariable=self.history_var, values=["-- Choose a previous message --"], state="readonly", font=get_sys_font(8))
+        self.cb_history.pack(fill=tk.X, pady=(3, 4))
+        self.cb_history.bind("<<ComboboxSelected>>", self._load_selected_history)
+
+        self.txt_message = tk.Text(c_msg, height=5, font=get_sys_font(8), bd=1, relief=tk.SOLID)
+        self.txt_message.pack(fill=tk.X)
+        self.txt_message.insert(
+            "1.0",
+            "{Hi|Hello|Greetings} {name},\n\n{Please find your update|Sharing your document details} below.\n\nReply with:\n1️⃣ YES\n2️⃣ KNOW MORE",
+        )
+
+        tk.Checkbutton(c_msg, text="Add polite Opt-Out footer ('Reply STOP to opt out')", variable=self.add_optout_footer_var, font=get_sys_font(8, "bold"), fg="#047857", bg="#F8FAFC").pack(anchor=tk.W, pady=(4, 1))
+        tk.Checkbutton(c_msg, text="Skip contacts who replied STOP / Unsubscribe in chat", variable=self.check_stop_reply_var, font=get_sys_font(8, "bold"), fg="#0E7490", bg="#F8FAFC").pack(anchor=tk.W, pady=1)
+        tk.Checkbutton(c_msg, text="Simulate natural human typing cadence", variable=self.simulate_typing_var, font=get_sys_font(8, "bold"), fg="#1E40AF", bg="#F8FAFC").pack(anchor=tk.W, pady=(1, 0))
+
+        # Card 4: Optional Attachment (PDF / Image / Document)
+        c_att = tk.Frame(left, bg="#F8FAFC", relief=tk.SOLID, bd=1, padx=8, pady=6)
+        c_att.pack(fill=tk.X, pady=(0, 8))
+        tk.Label(c_att, text="3. Optional Document / Image Attachment:", font=get_sys_font(8, "bold"), fg="#1E293B", bg="#F8FAFC").pack(anchor=tk.W)
+        att_r = tk.Frame(c_att, bg="#F8FAFC")
+        att_r.pack(fill=tk.X, pady=(3, 0))
+        ttk.Entry(att_r, textvariable=self.attach_path_var, font=get_sys_font(8)).pack(side=tk.LEFT, fill=tk.X, expand=True, padx=(0, 4))
+        ttk.Button(att_r, text="📂 File", style="Tool3D.TButton", command=self._browse_attach).pack(side=tk.LEFT, padx=(0, 2))
+        ttk.Button(att_r, text="📄 Active", style="Tool3D.TButton", command=self._use_active_doc).pack(side=tk.LEFT, padx=(0, 2))
+        ttk.Button(att_r, text="❌", style="Tool3D.TButton", width=3, command=lambda: self.attach_path_var.set("")).pack(side=tk.RIGHT)
+
+        # Card 5: Anti-Ban Timing & Limits
+        c_tim = tk.Frame(left, bg="#F8FAFC", relief=tk.SOLID, bd=1, padx=8, pady=6)
+        c_tim.pack(fill=tk.X, pady=(0, 4))
+        tk.Label(c_tim, text="4. Anti-Ban Delays, Batch Cooldown & Limits:", font=get_sys_font(8, "bold"), fg="#1E293B", bg="#F8FAFC").pack(anchor=tk.W, pady=(0, 4))
+        g = tk.Frame(c_tim, bg="#F8FAFC")
+        g.pack(fill=tk.X)
+        tk.Label(g, text="Min Delay (s):", font=get_sys_font(8), bg="#F8FAFC").grid(row=0, column=0, sticky="w", pady=2)
+        tk.Spinbox(g, from_=5, to=180, textvariable=self.min_delay_var, width=6, font=get_sys_font(8)).grid(row=0, column=1, sticky="w", padx=4, pady=2)
+        tk.Label(g, text="Max Delay (s):", font=get_sys_font(8), bg="#F8FAFC").grid(row=0, column=2, sticky="w", padx=(8, 0), pady=2)
+        tk.Spinbox(g, from_=8, to=240, textvariable=self.max_delay_var, width=6, font=get_sys_font(8)).grid(row=0, column=3, sticky="w", padx=4, pady=2)
+
+        tk.Label(g, text="Pause (mins):", font=get_sys_font(8), bg="#F8FAFC").grid(row=1, column=0, sticky="w", pady=2)
+        tk.Spinbox(g, from_=1, to=60, textvariable=self.pause_mins_var, width=6, font=get_sys_font(8)).grid(row=1, column=1, sticky="w", padx=4, pady=2)
+        tk.Label(g, text="After (msgs):", font=get_sys_font(8), bg="#F8FAFC").grid(row=1, column=2, sticky="w", padx=(8, 0), pady=2)
+        tk.Spinbox(g, from_=3, to=100, textvariable=self.batch_size_var, width=6, font=get_sys_font(8)).grid(row=1, column=3, sticky="w", padx=4, pady=2)
+
+        tk.Label(g, text="Session Cap:", font=get_sys_font(8), bg="#F8FAFC").grid(row=2, column=0, sticky="w", pady=2)
+        tk.Spinbox(g, from_=1, to=200, textvariable=self.session_cap_var, width=6, font=get_sys_font(8)).grid(row=2, column=1, sticky="w", padx=4, pady=2)
+        tk.Label(g, text="Daily Cap:", font=get_sys_font(8), bg="#F8FAFC").grid(row=2, column=2, sticky="w", padx=(8, 0), pady=2)
+        sb_d = tk.Spinbox(g, from_=5, to=500, textvariable=self.daily_cap_var, width=6, font=get_sys_font(8), command=self.update_daily_ui)
+        sb_d.grid(row=2, column=3, sticky="w", padx=4, pady=2)
+
+        # RIGHT SIDE: Live Campaign Console + Anti-Ban Best Practices + Opt-Out Manager
+        r_wrap = tk.Frame(right, bg="#F1F5F9", padx=10, pady=8)
+        r_wrap.pack(fill=tk.BOTH, expand=True)
+
+        tb = tk.Frame(r_wrap, bg="#FFFFFF", relief=tk.RAISED, bd=1, padx=10, pady=8)
+        tb.pack(fill=tk.X, pady=(0, 8))
+        tk.Label(tb, text="📡 Live WhatsApp Campaign Monitor & Anti-Ban Console", font=get_sys_font(10, "bold"), fg="#1E40AF", bg="#FFFFFF").pack(side=tk.LEFT)
+        ttk.Button(tb, text="🧹 Clear Log", style="Tool3D.TButton", command=self.clear_log).pack(side=tk.RIGHT, padx=2)
+        ttk.Button(tb, text="🚫 Opt-Out List", style="Tool3D.TButton", command=self._manage_optout_list).pack(side=tk.RIGHT, padx=2)
+        ttk.Button(tb, text="💾 Export Results", style="Tool3D.TButton", command=self._export_results_csv).pack(side=tk.RIGHT, padx=2)
+
+        guide = tk.Frame(r_wrap, bg="#F0FDF4", relief=tk.SOLID, bd=1, padx=10, pady=8)
+        guide.pack(fill=tk.X, pady=(0, 8))
+        tk.Label(guide, text="🛡️ 2025-2026 Anti-Ban Safeguards Built In:", font=get_sys_font(9, "bold"), fg="#065F46", bg="#F0FDF4").pack(anchor=tk.W)
+        tk.Label(
+            guide,
+            text="1. Randomized human jitter delays (18-45s) + natural word-by-word typing indicator\n"
+                 "2. Micro-batch cooldown pauses (every 8-15 msgs sleep 5-8 mins) + account warm-up caps\n"
+                 "3. Automatic Spintax variation + {name} personalization + live STOP reply opt-out guard\n"
+                 "4. Invisible background Chrome/Edge CDP using your 1-time QR profile (zero extra browser popups)",
+            font=get_sys_font(8),
+            fg="#047857",
+            bg="#F0FDF4",
+            justify="left",
+        ).pack(anchor=tk.W, pady=(2, 0))
+
+        self.txt_log = tk.Text(r_wrap, font=("Consolas", 9), bg="#0b1019", fg="#2ee59d", bd=1, relief=tk.SOLID, state=tk.DISABLED)
+        self.txt_log._abi_keep_bg = True
+        self.txt_log.pack(fill=tk.BOTH, expand=True)
+
+    def _on_preset_changed(self, _evt=None):
+        p = DirectDeliveryManager.WARMUP_PRESETS.get(self.preset_var.get())
+        if p:
+            self.daily_cap_var.set(p["daily_cap"])
+            self.session_cap_var.set(p["session_cap"])
+            self.min_delay_var.set(p["min_delay"])
+            self.max_delay_var.set(p["max_delay"])
+            self.batch_size_var.set(p["batch_size"])
+            self.pause_mins_var.set(p["pause_mins"])
+            self.update_daily_ui()
+
+    def _launch_qr(self):
+        try:
+            DirectDeliveryManager.launch_whatsapp_login(
+                on_linked_cb=lambda: self.after(100, lambda: self.log("✅ WhatsApp 1-time QR linked and ready!"))
+            )
+            messagebox.showinfo(
+                "1-Time QR Login",
+                "Scan the WhatsApp Web QR code once in the popup window.\nOnce linked, the popup closes automatically and sends silently in background.",
+                parent=self,
+            )
+        except Exception as e:
+            messagebox.showerror("WhatsApp QR Error", str(e), parent=self)
+
+    def _import_csv_numbers(self):
+        f = filedialog.askopenfilename(
+            title="Import Numbers (.txt / .csv)",
+            filetypes=[("CSV / Text Files", "*.csv *.txt"), ("All Files", "*.*")],
+            parent=self,
+        )
+        if not f:
+            return
+        try:
+            with open(f, "r", encoding="utf-8", errors="ignore") as fp:
+                content = fp.read()
+            cur = self.txt_numbers.get("1.0", tk.END).strip()
+            self.txt_numbers.insert(tk.END, ("\n" if cur else "") + content.strip())
+            self.update_count()
+        except Exception as e:
+            messagebox.showerror("Import Error", str(e), parent=self)
+
+    def _browse_attach(self):
+        f = filedialog.askopenfilename(
+            title="Select Optional File / PDF / Image to Send",
+            filetypes=[("All Files", "*.*"), ("PDF Documents", "*.pdf"), ("Images", "*.png *.jpg *.jpeg *.webp")],
+            parent=self,
+        )
+        if f:
+            self.attach_path_var.set(f)
+
+    def _use_active_doc(self):
+        cand = ""
+        if self.main_app:
+            cand = getattr(self.main_app, "last_output_path", "") or self.main_app.single_pdf_path_var.get().strip()
+        if cand and os.path.isfile(cand):
+            self.attach_path_var.set(cand)
+        else:
+            messagebox.showinfo("No Active File", "No open or recently saved file found. Please pick a file with Browse.", parent=self)
+
+    def _load_selected_history(self, _evt=None):
+        idx = self.cb_history.current()
+        if idx > 0 and (idx - 1) < len(self.message_history):
+            self.txt_message.delete("1.0", tk.END)
+            self.txt_message.insert("1.0", self.message_history[idx - 1])
+
+    def _save_to_history(self, msg: str):
+        if msg not in self.message_history:
+            self.message_history.insert(0, msg)
+            if len(self.message_history) > 8:
+                self.message_history.pop()
+            self.cb_history.config(values=["-- Choose a previous message --"] + self.message_history)
+
+    def update_count(self):
+        raw = self.txt_numbers.get("1.0", tk.END)
+        valid, _inv = DirectDeliveryManager.parse_wa_recipients(raw, self.cc_var.get() or "91")
+        self.lbl_count.config(text=f"Total Valid Unique Numbers: {len(valid)}")
+        return len(valid)
+
+    def update_daily_ui(self):
+        sent_today = DirectDeliveryManager.get_wa_daily_usage()
+        cap = max(1, int(self.daily_cap_var.get() or 30))
+        left = max(0, cap - sent_today)
+        self.lbl_daily_usage.config(
+            text=f"📊 Daily Usage: {sent_today} / {cap} sent today ({left} left)",
+            fg="#DC2626" if left == 0 else "#0E7490",
+        )
+
+    def log(self, msg: str):
+        def _do():
+            try:
+                self.txt_log.config(state=tk.NORMAL)
+                self.txt_log.insert(tk.END, f"> {msg}\n")
+                self.txt_log.see(tk.END)
+                self.txt_log.config(state=tk.DISABLED)
+            except Exception:
+                pass
+        if threading.current_thread() is threading.main_thread():
+            _do()
+        else:
+            self.after(0, _do)
+
+    def clear_log(self):
+        self.txt_log.config(state=tk.NORMAL)
+        self.txt_log.delete("1.0", tk.END)
+        self.txt_log.config(state=tk.DISABLED)
+
+    def show_results(self):
+        WhatsAppBulkResultsDialog(self, self.success_numbers, self.skipped_numbers, self.failed_numbers)
+
+    def _manage_optout_list(self):
+        dlg = tk.Toplevel(self)
+        dlg.title("🚫 WhatsApp Opt-Out / STOP List")
+        _apply_responsive_window(dlg, 460, 420, 300, 260)
+        dlg.transient(self)
+        apply_app_icon(dlg)
+
+        outer = tk.Frame(dlg, bg="#F1F5F9", padx=12, pady=10)
+        outer.pack(fill=tk.BOTH, expand=True)
+        tk.Label(outer, text="Contacts listed below are NEVER messaged (auto-updated when someone replies STOP):", font=get_sys_font(8, "bold"), bg="#F1F5F9", wraplength=410, justify="left").pack(anchor=tk.W, pady=(0, 6))
+        txt = tk.Text(outer, font=get_sys_font(9), bd=1, relief=tk.SOLID)
+        txt.pack(fill=tk.BOTH, expand=True, pady=(0, 8))
+        txt.insert("1.0", "\n".join(sorted(DirectDeliveryManager.load_wa_optout_set())))
+
+        def _save_opt():
+            lines = {ln.strip() for ln in txt.get("1.0", tk.END).splitlines() if ln.strip()}
+            DirectDeliveryManager.save_wa_optout_set(lines)
+            dlg.destroy()
+
+        row = tk.Frame(outer, bg="#F1F5F9")
+        row.pack(fill=tk.X)
+        ttk.Button(row, text="✓ Save Opt-Out List", style="Primary3D.TButton", command=_save_opt).pack(side=tk.RIGHT)
+        ttk.Button(row, text="Cancel", style="Tool3D.TButton", command=dlg.destroy).pack(side=tk.RIGHT, padx=6)
+
+    def _export_results_csv(self):
+        if not (self.success_numbers or self.skipped_numbers or self.failed_numbers):
+            messagebox.showinfo("No Results", "No sending results to export yet.", parent=self)
+            return
+        out = filedialog.asksaveasfilename(defaultextension=".csv", filetypes=[("CSV File", "*.csv")], parent=self)
+        if not out:
+            return
+        try:
+            with open(out, "w", encoding="utf-8") as f:
+                f.write("Phone,Status,Details\n")
+                for n in self.success_numbers:
+                    f.write(f"{n},SENT,OK\n")
+                for n, r in self.skipped_numbers:
+                    f.write(f"{n},SKIPPED_OPTOUT,{str(r).replace(',', ' ')}\n")
+                for n, r in self.failed_numbers:
+                    f.write(f"{n},FAILED,{str(r).replace(',', ' ')}\n")
+            messagebox.showinfo("Exported", f"Results saved to:\n{out}", parent=self)
+        except Exception as e:
+            messagebox.showerror("Export Error", str(e), parent=self)
+
+    def start_sending(self):
+        if self.is_sending:
+            return
+        raw_nums = self.txt_numbers.get("1.0", tk.END)
+        recipients, invalid = DirectDeliveryManager.parse_wa_recipients(raw_nums, self.cc_var.get() or "91")
+        base_msg = self.txt_message.get("1.0", tk.END).strip()
+        attach_p = self.attach_path_var.get().strip()
+
+        if not recipients:
+            messagebox.showwarning("Input Error", "Please enter at least one valid mobile number.", parent=self)
+            return
+        if not base_msg and not attach_p:
+            messagebox.showwarning("Input Error", "Please enter a message or select a file attachment.", parent=self)
+            return
+        if attach_p and not os.path.isfile(attach_p):
+            messagebox.showerror("Attachment Missing", f"Selected file does not exist:\n{attach_p}", parent=self)
+            return
+
+        daily_cap = max(1, int(self.daily_cap_var.get() or 30))
+        session_cap = max(1, int(self.session_cap_var.get() or 15))
+        sent_today = DirectDeliveryManager.get_wa_daily_usage()
+        remaining_daily = daily_cap - sent_today
+        if remaining_daily <= 0:
+            messagebox.showerror("Daily Cap Reached", f"Daily limit of {daily_cap} messages reached for safety today.", parent=self)
+            return
+
+        if not DirectDeliveryManager.is_whatsapp_session_present():
+            messagebox.showinfo("WhatsApp Login Required", "Please scan the 1-time WhatsApp QR code first using '1-Time QR Login'.", parent=self)
+            self._launch_qr()
+            return
+
+        if base_msg:
+            self._save_to_history(base_msg)
+        self.clear_log()
+        self.success_numbers.clear()
+        self.skipped_numbers.clear()
+        self.failed_numbers = [(n, "Invalid format") for n, _ in invalid]
+
+        total_target = min(len(recipients), session_cap, remaining_daily)
+        self.is_sending = True
+        self._stop_flag = False
+        self.btn_start.config(state=tk.DISABLED)
+        self.btn_stop.config(state=tk.NORMAL)
+        self.progress.config(maximum=max(1, total_target), value=0)
+        if self.main_app and hasattr(self.main_app, "set_ui_activity"):
+            self.main_app.set_ui_activity(True, "WhatsApp Campaign Running")
+
+        self.log(f"=== SAFE CAMPAIGN STARTED (Target: {total_target} | Daily Cap: {daily_cap}) ===")
+        cfg = DirectDeliveryManager.load_config()
+        cfg["wa_country_code"] = (self.cc_var.get() or "91").strip()
+        add_footer = bool(self.add_optout_footer_var.get())
+        chk_stop = bool(self.check_stop_reply_var.get())
+        sim_type = bool(self.simulate_typing_var.get())
+        d_min = max(5, int(self.min_delay_var.get() or 18))
+        d_max = max(d_min, int(self.max_delay_var.get() or 32))
+        b_size = max(3, int(self.batch_size_var.get() or 12))
+        p_mins = max(1, int(self.pause_mins_var.get() or 5))
+
+        def _worker():
+            import random as _rand
+            sent_in_run = 0
+            try:
+                for idx, rec in enumerate(recipients[:total_target]):
+                    if self._stop_flag:
+                        self.log("🛑 Campaign stopped by user.")
+                        break
+                    num = rec["phone"]
+                    msg_txt = DirectDeliveryManager.apply_spintax_and_vars(base_msg, rec)
+                    if add_footer and msg_txt and "stop" not in msg_txt.lower():
+                        msg_txt = f"{msg_txt}\n\n_Reply STOP to opt out._"
+
+                    self.after(0, lambda i=idx, n=num: self.lbl_status.config(text=f"[{i+1}/{total_target}] Sending to +{n}...", fg="#0E7490"))
+                    self.log(f"--- [{idx+1}/{total_target}] Target: +{num} ---")
+                    if msg_txt:
+                        self.log(f"Greeting preview: {msg_txt.splitlines()[0][:65]}")
+
+                    try:
+                        sent_num, _ = DirectDeliveryManager.send_whatsapp_bulk_item(
+                            num,
+                            msg_txt,
+                            file_path=attach_p,
+                            cfg=cfg,
+                            simulate_typing=sim_type,
+                            respect_optout=True,
+                            check_chat_stop=chk_stop,
+                            status_cb=lambda st: self.log(f"  [WA] {st}"),
+                        )
+                        self.success_numbers.append(sent_num)
+                        DirectDeliveryManager.increment_wa_daily_usage()
+                        sent_in_run += 1
+                        self.after(0, self.update_daily_ui)
+                        self.log(f"✅ Sent to +{sent_num}")
+                    except Exception as ex:
+                        emsg = str(ex)
+                        if emsg.startswith("SKIP_OPTOUT:"):
+                            self.skipped_numbers.append((num, emsg.replace("SKIP_OPTOUT:", "").strip()))
+                            self.log(f"🚫 Skipped +{num}: {emsg}")
+                        else:
+                            self.failed_numbers.append((num, emsg))
+                            self.log(f"❌ Failed +{num}: {emsg}")
+
+                    self.after(0, lambda v=idx + 1: self.progress.config(value=v))
+
+                    if self._stop_flag or (idx + 1) >= total_target:
+                        break
+
+                    # Micro-batch anti-ban cooldown with slight human randomization (+/- 15%)
+                    if sent_in_run > 0 and (sent_in_run % b_size == 0):
+                        cool_s = int(p_mins * 60 * _rand.uniform(0.85, 1.15))
+                        self.log(f"🛑 Anti-Ban Batch Cooldown: sleeping {cool_s // 60}m {cool_s % 60}s after {b_size} messages...")
+                        end_w = time.time() + cool_s
+                        while time.time() < end_w and not self._stop_flag:
+                            rem = max(0, int(end_w - time.time()))
+                            self.after(0, lambda rm=rem: self.lbl_status.config(text=f"Batch cooldown: {rm // 60}m {rm % 60}s remaining...", fg="#B45309"))
+                            time.sleep(1.0)
+                    else:
+                        wait_s = _rand.uniform(float(d_min), float(d_max))
+                        self.log(f"⏳ Randomized cooldown: {wait_s:.1f}s...")
+                        end_w = time.time() + wait_s
+                        while time.time() < end_w and not self._stop_flag:
+                            rem = max(0, int(end_w - time.time()))
+                            self.after(0, lambda rm=rem: self.lbl_status.config(text=f"Anti-ban delay: {rm}s before next...", fg="#047857"))
+                            time.sleep(0.5)
+            finally:
+                def _finish():
+                    self.is_sending = False
+                    self.btn_start.config(state=tk.NORMAL)
+                    self.btn_stop.config(state=tk.DISABLED)
+                    if self.main_app and hasattr(self.main_app, "set_ui_activity"):
+                        self.main_app.set_ui_activity(False)
+                    self.update_daily_ui()
+                    summary = f"Done: {len(self.success_numbers)} sent, {len(self.skipped_numbers)} opt-out skipped, {len(self.failed_numbers)} failed."
+                    self.lbl_status.config(text=summary, fg="#047857" if not self.failed_numbers else "#B45309")
+                    self.log(f"=== CAMPAIGN FINISHED ({summary}) ===")
+                    self.show_results()
+                self.after(0, _finish)
+
+        threading.Thread(target=_worker, daemon=True).start()
+
+    def stop_sending(self):
+        if self.is_sending:
+            self._stop_flag = True
+            self.btn_stop.config(state=tk.DISABLED)
+            self.lbl_status.config(text="Stopping cleanly after current step...", fg="#DC2626")
+            self.log("🛑 Stop requested — halting cleanly after current message.")
+
+
 # ==========================================
 
 # 6. MAIN APPLICATION GUI (VisualPdfSignerApp)
@@ -18367,6 +19310,11 @@ class VisualPdfSignerApp:
         self._build_tab_ocr_edit(self.tab_ocr_edit)
 
 
+
+        # 7.5. 📲 WA Bulk Tab (Safe Anti-Ban Campaign Sender)
+        self.tab_wa_bulk = ttk.Frame(self.notebook)
+        self.notebook.add(self.tab_wa_bulk, text=" 📲 WA Bulk " if not is_compact else " 📲 WA ")
+        self._build_tab_wa_bulk(self.tab_wa_bulk)
 
         # 8. ℹ️ About & License
 
@@ -20206,6 +21154,10 @@ class VisualPdfSignerApp:
     def _build_tab_transparent_png(self, parent):
         self.transparent_png_frame = TransparentPngFrame(parent, main_app=self)
         self.transparent_png_frame.pack(fill=tk.BOTH, expand=True)
+
+    def _build_tab_wa_bulk(self, parent):
+        self.wa_bulk_frame = WhatsAppBulkFrame(parent, main_app=self)
+        self.wa_bulk_frame.pack(fill=tk.BOTH, expand=True)
 
 
     # TAB: 🔓 REMOVE SIGN (Pro Only - Strip Signatures from PDF)
