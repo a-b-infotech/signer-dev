@@ -2596,7 +2596,42 @@ _LIGHT_TO_DARK_FG = {
     "#92400e": "#fbbf24",
     "#7c2d12": "#fda4af",
     "#bfdbfe": "#9fb0d1",
+    "systemwindowtext": "#f3f6fc",
+    "systembuttontext": "#f3f6fc",
+    "windowtext": "#f3f6fc",
+    "buttontext": "#f3f6fc",
+    "": "#f3f6fc",
 }
+
+
+def _resolve_dark_bg(widget, orig_bg: str, fallback: str) -> str:
+    low = (orig_bg or "").strip().lower()
+    if low in _LIGHT_TO_DARK_BG:
+        return _LIGHT_TO_DARK_BG[low]
+    if low in ("systemwindow", "systembuttonface", "systemscrollbar", "systemmenu"):
+        return fallback
+    try:
+        r, g, b = widget.winfo_rgb(orig_bg)
+        lum = (0.299 * r + 0.587 * g + 0.114 * b) / 65535.0
+        if lum > 0.52:
+            return fallback
+    except Exception:
+        return fallback
+    return orig_bg or fallback
+
+
+def _resolve_dark_fg(widget, orig_fg: str, fallback: str = "#e9edf5") -> str:
+    low = (orig_fg or "").strip().lower()
+    if low in _LIGHT_TO_DARK_FG:
+        return _LIGHT_TO_DARK_FG[low]
+    try:
+        r, g, b = widget.winfo_rgb(orig_fg)
+        lum = (0.299 * r + 0.587 * g + 0.114 * b) / 65535.0
+        if lum < 0.54:
+            return fallback
+    except Exception:
+        return fallback
+    return orig_fg
 
 
 def _apply_dark_titlebar(window, dark: bool = None):
@@ -2850,9 +2885,9 @@ def _configure_ui_ttk_styles(root, mode: str = None, compact: bool = False):
     )
     style.map(
         "Tool3D.TButton",
-        background=[("disabled", "#181e2b"), ("pressed", "#161c2b"), ("active", "#2d3852")],
-        foreground=[("disabled", "#5d677e"), ("active", "#ffffff"), ("!disabled", "#e6ecf8")],
-        bordercolor=[("disabled", "#222a3b"), ("active", "#6c84b8"), ("!disabled", "#445376")],
+        background=[("disabled", "#182030"), ("pressed", "#161c2b"), ("active", "#2d3852")],
+        foreground=[("disabled", "#8694b2"), ("active", "#ffffff"), ("!disabled", "#e6ecf8")],
+        bordercolor=[("disabled", "#28334a"), ("active", "#6c84b8"), ("!disabled", "#445376")],
         relief=[("pressed", "sunken"), ("!pressed", "raised")],
     )
 
@@ -2885,7 +2920,7 @@ def _configure_ui_ttk_styles(root, mode: str = None, compact: bool = False):
         bordercolor="#273147",
         lightcolor="#232d45",
         darkcolor="#0d111b",
-        padding=[6, 3] if compact else [13, 6],
+        padding=[5, 3] if compact else [10, 6],
         font=get_sys_font(8 if compact else 9, "bold"),
         focuscolor="none",
     )
@@ -3023,15 +3058,15 @@ def apply_ui_theme(widget, mode: str = None):
             except Exception:
                 pass
         else:
-            # Apply 3D Dark-Glass Crimson-Glow styling
+            # Apply 3D Dark-Glass Crimson-Glow styling (never allows black text or bright system defaults on dark)
             if cls_name == "Canvas":
-                if orig_bg in ("#ffffff", "#f1f5f9", "#f8fafc", "#cbd5e1", "#e2e8f0", "#64748b", "#94a3b8", "systembuttonface"):
+                if _resolve_dark_bg(widget, orig_bg, DARK_THEME["pane_bg"]) == DARK_THEME["pane_bg"] or orig_bg in ("#ffffff", "#f1f5f9", "#f8fafc", "#cbd5e1", "#e2e8f0", "#64748b", "#94a3b8", "systembuttonface", "systemwindow"):
                     try:
                         widget.configure(bg=DARK_THEME["pane_bg"], highlightthickness=0)
                     except Exception:
                         pass
             elif cls_name == "Frame":
-                new_bg = _LIGHT_TO_DARK_BG.get(orig_bg, orig_bg if orig_bg.startswith("#1") or orig_bg.startswith("#0") or orig_bg.startswith("#2") else DARK_THEME["pane_bg"])
+                new_bg = _resolve_dark_bg(widget, orig_bg, DARK_THEME["pane_bg"])
                 try:
                     rel = str(base.get("relief", "")).lower()
                     if rel in ("raised", "groove", "solid", "ridge"):
@@ -3048,23 +3083,15 @@ def apply_ui_theme(widget, mode: str = None):
                 except Exception:
                     pass
             elif cls_name == "Label":
-                new_bg = _LIGHT_TO_DARK_BG.get(orig_bg)
-                new_fg = _LIGHT_TO_DARK_FG.get(orig_fg)
-                kw = {}
-                if new_bg:
-                    kw["bg"] = new_bg
-                elif not orig_bg or orig_bg == "systembuttonface":
-                    kw["bg"] = DARK_THEME["card_bg"]
-                if new_fg:
-                    kw["fg"] = new_fg
-                if kw:
-                    try:
-                        widget.configure(**kw)
-                    except Exception:
-                        pass
+                new_bg = _resolve_dark_bg(widget, orig_bg, DARK_THEME["card_bg"])
+                new_fg = _resolve_dark_fg(widget, orig_fg, "#f3f6fc")
+                try:
+                    widget.configure(bg=new_bg, fg=new_fg)
+                except Exception:
+                    pass
             elif cls_name in ("Checkbutton", "Radiobutton"):
-                new_bg = _LIGHT_TO_DARK_BG.get(orig_bg, DARK_THEME["card_bg"])
-                new_fg = _LIGHT_TO_DARK_FG.get(orig_fg, "#d4dcf0")
+                new_bg = _resolve_dark_bg(widget, orig_bg, DARK_THEME["card_bg"])
+                new_fg = _resolve_dark_fg(widget, orig_fg, "#d4dcf0")
                 try:
                     widget.configure(
                         bg=new_bg,
@@ -3180,8 +3207,9 @@ class AnimatedHeaderBanner(tk.Frame):
         self._subtitle = subtitle
         self._tier_text = tier_text
         self._is_pro = is_pro
-        self._status_text = "Ready"
-        self._led_state = "idle"
+        srv_on = bool(globals().get("local_api_server") and getattr(local_api_server, "is_running", False))
+        self._status_text = "Service Active" if srv_on else "Ready"
+        self._led_state = "online" if srv_on else "idle"
         self._phase = 0.0
         self._tick_count = 0
 
@@ -3456,7 +3484,7 @@ class AnimatedHeaderBanner(tk.Frame):
                     self._cv.itemconfigure(self._led_glow_id, image=frames[lidx])
             if self._tick_count % 38 == 0 and self._led_state != "busy":
                 srv_on = bool(globals().get("local_api_server") and getattr(local_api_server, "is_running", False))
-                self.set_status("API Online :5000" if srv_on else "API Paused", "online" if srv_on else "idle")
+                self.set_status("Service Active" if srv_on else "Ready", "online" if srv_on else "idle")
         except Exception:
             pass
         self._after_id = self.after(42, self._tick)
@@ -13729,7 +13757,7 @@ class SettingsDialog:
 
         self.dialog.title(f"⚙️ Settings & Hardware Token Drivers [{CURRENT_OS}]")
 
-        _apply_responsive_window(self.dialog, 740, 650, 360, 300)
+        _apply_responsive_window(self.dialog, 860, 680, 360, 300)
 
         self.dialog.transient(parent)
 
@@ -16891,7 +16919,7 @@ class VisualPdfSignerApp:
                     self.header_banner.set_status(status_text or "Processing...", "busy")
                 else:
                     srv_on = bool(globals().get("local_api_server") and getattr(local_api_server, "is_running", False))
-                    self.header_banner.set_status(status_text or ("API Online :5000" if srv_on else "Ready"), "online" if srv_on else "idle")
+                    self.header_banner.set_status(status_text or ("Service Active" if srv_on else "Ready"), "online" if srv_on else "idle")
         except Exception:
             pass
 
