@@ -2832,6 +2832,25 @@ def _draw_curved_card_surface(frame, mode: str, hovered: bool = False):
         pass
 
 
+def _place_curved_canvas(frame, cv):
+    """Place curved underlay canvas behind all children, covering the frame's outer bounds including padx/pady."""
+    try:
+        px = int(float(str(frame.cget("padx") or 0)))
+        py = int(float(str(frame.cget("pady") or 0)))
+    except Exception:
+        px, py = 0, 0
+    try:
+        w = max(1, frame.winfo_width())
+        h = max(1, frame.winfo_height())
+        if w > 10 and h > 10:
+            cv.place(x=-px, y=-py, width=w, height=h, relwidth=0, relheight=0)
+        else:
+            cv.place(x=0, y=0, relwidth=1, relheight=1)
+        tk.Misc.lower(cv)
+    except Exception:
+        pass
+
+
 def _attach_curved_card_skin(frame, mode: str):
     """Attach smooth curved 3D glass Canvas underlay + hover rim glow to a bordered card tk.Frame."""
     try:
@@ -2839,25 +2858,31 @@ def _attach_curved_card_skin(frame, mode: str):
             return
         # Ensure generous inner padding so child widgets never square-clip the 11px curved corners
         try:
-            px = int(str(frame.cget("padx") or 0))
-            py = int(str(frame.cget("pady") or 0))
+            px = int(float(str(frame.cget("padx") or 0)))
+            py = int(float(str(frame.cget("pady") or 0)))
             if px < 8 or py < 6:
                 frame.configure(padx=max(8, px), pady=max(6, py))
         except Exception:
             pass
 
+        try:
+            init_bg = str(frame.cget("bg"))
+            if not init_bg.startswith("#"):
+                init_bg = DARK_THEME["card_bg"] if mode == "dark" else LIGHT_THEME["card_bg"]
+        except Exception:
+            init_bg = DARK_THEME["card_bg"] if mode == "dark" else LIGHT_THEME["card_bg"]
+
         frame.configure(bd=0, highlightthickness=0, relief=tk.FLAT)
         cv = getattr(frame, "_abi_curve_cv", None)
         if cv is None or not cv.winfo_exists():
-            cv = tk.Canvas(frame, highlightthickness=0, bd=0)
+            cv = tk.Canvas(frame, bg=init_bg, highlightthickness=0, bd=0)
             cv._abi_custom_painted = True
             frame._abi_curve_cv = cv
             frame._abi_hovered = False
-            cv.place(x=0, y=0, relwidth=1, relheight=1)
-            cv.lower()
+            _place_curved_canvas(frame, cv)
 
             def _on_cfg(_e=None, fr=frame):
-                fr._abi_curve_cv.lower()
+                _place_curved_canvas(fr, fr._abi_curve_cv)
                 _draw_curved_card_surface(fr, get_ui_theme_mode(), bool(getattr(fr, "_abi_hovered", False)))
 
             def _on_enter(_e=None, fr=frame):
@@ -2872,7 +2897,7 @@ def _attach_curved_card_skin(frame, mode: str):
             frame.bind("<Enter>", _on_enter, add="+")
             frame.bind("<Leave>", _on_leave, add="+")
         else:
-            cv.lower()
+            _place_curved_canvas(frame, cv)
 
         _draw_curved_card_surface(frame, mode, bool(getattr(frame, "_abi_hovered", False)))
     except Exception:
@@ -4033,6 +4058,7 @@ def _make_responsive_split(parent, preferred_width=400, min_w=230, max_ratio=0.4
     pane_w = _compute_side_panel_width(parent, preferred=preferred_width, min_w=min_w, max_ratio=max_ratio)
 
     left_outer = tk.Frame(paned, bg=bg, width=pane_w, relief=tk.RAISED, bd=1)
+    left_outer._abi_no_curve = True
     right_panel = tk.Frame(paned, bg="#E2E8F0")
 
     paned.add(left_outer, minsize=min(200, pane_w), width=pane_w, stretch="never")
@@ -4046,6 +4072,7 @@ def _make_responsive_split(parent, preferred_width=400, min_w=230, max_ratio=0.4
 
 def _enable_responsive_flow(container, items, pad_x=3, pad_y=3):
     """Reflow toolbar widgets into 1 or multiple balanced rows automatically when width changes."""
+    container._abi_no_curve = True
     container._abi_flow_items = list(items)
     container._abi_flow_after = None
 
