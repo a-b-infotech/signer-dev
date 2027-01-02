@@ -1067,7 +1067,7 @@ def save_signature_settings(app):
             "server_autostart": app.server_autostart_var.get() if hasattr(app, 'server_autostart_var') else True,
 
             "auto_check_updates": app.auto_check_updates_var.get() if hasattr(app, 'auto_check_updates_var') else True,
-            "theme_mode": app.theme_mode_var.get() if hasattr(app, 'theme_mode_var') else get_ui_theme_mode(),
+            "theme_mode": get_ui_theme_pref(),
 
         }
 
@@ -1179,10 +1179,10 @@ def load_signature_settings(app):
 
             app.auto_check_updates_var.set(bool(data["auto_check_updates"]))
 
-        if "theme_mode" in data:
-            tm = set_ui_theme_mode(str(data["theme_mode"]))
+        if "theme_mode" in data and str(data["theme_mode"]).strip():
+            set_ui_theme_mode(str(data["theme_mode"]))
             if hasattr(app, "theme_mode_var"):
-                app.theme_mode_var.set(tm)
+                app.theme_mode_var.set(get_ui_theme_pref())
 
         logger.info("Permanent signature settings loaded successfully.")
 
@@ -2497,17 +2497,97 @@ class DirectDeliveryManager:
 # =====================================================================
 # 0.46. 3D DARK-GLASS & LIGHT-GLASS CURVED ANIMATED UI THEME ENGINE
 # =====================================================================
-ACTIVE_UI_THEME = "dark"  # "dark" | "light"
+def detect_system_theme_mode() -> str:
+    """Detect OS Dark/Light preference cleanly across Windows, macOS, and Linux."""
+    try:
+        if CURRENT_OS == "Windows":
+            import winreg
+            key_path = r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize"
+            with winreg.OpenKey(winreg.HKEY_CURRENT_USER, key_path) as k:
+                for val_name in ("AppsUseLightTheme", "SystemUsesLightTheme"):
+                    try:
+                        val, _ = winreg.QueryValueEx(k, val_name)
+                        return "light" if int(val) == 1 else "dark"
+                    except FileNotFoundError:
+                        continue
+        elif CURRENT_OS == "macOS":
+            res = subprocess.run(
+                ["defaults", "read", "-g", "AppleInterfaceStyle"],
+                capture_output=True, text=True, timeout=1.0,
+            )
+            return "dark" if (res.returncode == 0 and "dark" in (res.stdout or "").lower()) else "light"
+        else:
+            gtk_env = (os.environ.get("GTK_THEME") or "").lower()
+            if ":dark" in gtk_env or gtk_env.endswith("-dark") or "dark" in gtk_env:
+                return "dark"
+            try:
+                res = subprocess.run(
+                    ["gsettings", "get", "org.gnome.desktop.interface", "color-scheme"],
+                    capture_output=True, text=True, timeout=0.8,
+                )
+                out = (res.stdout or "").lower()
+                if "prefer-dark" in out or "dark" in out:
+                    return "dark"
+                if "prefer-light" in out:
+                    return "light"
+            except Exception:
+                pass
+            try:
+                res = subprocess.run(
+                    ["gsettings", "get", "org.gnome.desktop.interface", "gtk-theme"],
+                    capture_output=True, text=True, timeout=0.8,
+                )
+                out = (res.stdout or "").lower()
+                if "dark" in out:
+                    return "dark"
+            except Exception:
+                pass
+            for ini in ("~/.config/gtk-4.0/settings.ini", "~/.config/gtk-3.0/settings.ini"):
+                p_ini = os.path.expanduser(ini)
+                if os.path.exists(p_ini):
+                    with open(p_ini, "r", encoding="utf-8", errors="ignore") as gf:
+                        gt = gf.read().lower()
+                    if "gtk-application-prefer-dark-theme=1" in gt or "gtk-application-prefer-dark-theme=true" in gt or "-dark" in gt:
+                        return "dark"
+            kde_cfg = os.path.expanduser("~/.config/kdeglobals")
+            if os.path.exists(kde_cfg):
+                with open(kde_cfg, "r", encoding="utf-8", errors="ignore") as kf:
+                    txt = kf.read().lower()
+                if "breezedark" in txt or "colorscheme=" in txt and "dark" in txt:
+                    return "dark"
+            return "light"
+    except Exception:
+        pass
+    return "dark"
+
+
+ACTIVE_UI_THEME_PREF = "auto"  # "auto" | "dark" | "light"
+ACTIVE_UI_THEME = detect_system_theme_mode()
+
+
+def get_ui_theme_pref() -> str:
+    return ACTIVE_UI_THEME_PREF if ACTIVE_UI_THEME_PREF in ("auto", "dark", "light") else "auto"
 
 
 def get_ui_theme_mode() -> str:
+    global ACTIVE_UI_THEME
+    if ACTIVE_UI_THEME_PREF == "auto":
+        ACTIVE_UI_THEME = detect_system_theme_mode()
     return ACTIVE_UI_THEME if ACTIVE_UI_THEME in ("dark", "light") else "dark"
 
 
 def set_ui_theme_mode(mode: str) -> str:
-    global ACTIVE_UI_THEME
-    m = (mode or "dark").strip().lower()
-    ACTIVE_UI_THEME = "light" if m == "light" else "dark"
+    global ACTIVE_UI_THEME, ACTIVE_UI_THEME_PREF
+    m = (mode or "auto").strip().lower()
+    if m in ("auto", "system", "os"):
+        ACTIVE_UI_THEME_PREF = "auto"
+        ACTIVE_UI_THEME = detect_system_theme_mode()
+    elif m == "light":
+        ACTIVE_UI_THEME_PREF = "light"
+        ACTIVE_UI_THEME = "light"
+    else:
+        ACTIVE_UI_THEME_PREF = "dark"
+        ACTIVE_UI_THEME = "dark"
     return ACTIVE_UI_THEME
 
 
@@ -2843,10 +2923,13 @@ def _attach_button_hover_animation(btn):
         pass
 
 
-def _configure_ui_ttk_styles(root, mode: str = None, compact: bool = False):
-    """Apply either 3D Dark-Glass (Crimson Glow) or vibrant 3D Light-Glass ttk styles."""
+def _configure_ui_ttk_styles(root, mode: str = None, compact: bool = False, tiny: bool = False, wide: bool = False):
+    """Apply either 3D Dark-Glass (Crimson Glow) or vibrant 3D Light-Glass ttk styles across screen tiers."""
     m = (mode or get_ui_theme_mode()).lower()
     style = ttk.Style(root)
+    tab_pad = [5, 2] if tiny else ([7, 4] if compact else ([13, 6] if wide else [10, 5]))
+    tab_font_sz = 8 if (tiny or compact) else 9
+    tab_margins = [3, 2, 3, 0] if tiny else ([5, 3, 5, 0] if compact else [8, 4, 8, 0])
     if "clam" in style.theme_names():
         style.theme_use("clam")
 
@@ -2958,7 +3041,7 @@ def _configure_ui_ttk_styles(root, mode: str = None, compact: bool = False):
             relief=[("pressed", "sunken"), ("!pressed", "raised")],
         )
 
-        style.configure("TNotebook", background="#e8eef7", bordercolor="#cbd5e1", borderwidth=1, tabmargins=[6, 4, 6, 0])
+        style.configure("TNotebook", background="#e8eef7", bordercolor="#cbd5e1", borderwidth=1, tabmargins=tab_margins)
         style.configure(
             "TNotebook.Tab",
             background="#dde6f5",
@@ -2966,8 +3049,8 @@ def _configure_ui_ttk_styles(root, mode: str = None, compact: bool = False):
             bordercolor="#cbd5e1",
             lightcolor="#ffffff",
             darkcolor="#cbd5e1",
-            padding=[5, 3] if compact else [10, 6],
-            font=get_sys_font(8 if compact else 9, "bold"),
+            padding=tab_pad,
+            font=get_sys_font(tab_font_sz, "bold"),
             focuscolor="none",
         )
         style.map(
@@ -3137,7 +3220,7 @@ def _configure_ui_ttk_styles(root, mode: str = None, compact: bool = False):
         relief=[("pressed", "sunken"), ("!pressed", "raised")],
     )
 
-    style.configure("TNotebook", background=DARK_THEME["root_bg"], bordercolor=DARK_THEME["border"], borderwidth=1, tabmargins=[6, 4, 6, 0])
+    style.configure("TNotebook", background=DARK_THEME["root_bg"], bordercolor=DARK_THEME["border"], borderwidth=1, tabmargins=tab_margins)
     style.configure(
         "TNotebook.Tab",
         background="#171e2f",
@@ -3145,8 +3228,8 @@ def _configure_ui_ttk_styles(root, mode: str = None, compact: bool = False):
         bordercolor="#273147",
         lightcolor="#232d45",
         darkcolor="#0d111b",
-        padding=[5, 3] if compact else [10, 6],
-        font=get_sys_font(8 if compact else 9, "bold"),
+        padding=tab_pad,
+        font=get_sys_font(tab_font_sz, "bold"),
         focuscolor="none",
     )
     style.map(
@@ -3244,13 +3327,14 @@ def apply_ui_theme(widget, mode: str = None):
 
     if isinstance(widget, (tk.Tk, tk.Toplevel)):
         _apply_dark_titlebar(widget, dark=(m == "dark"))
-        compact = False
-        if CURRENT_OS != "Windows":
-            try:
-                compact = _get_screen_metrics(widget).get("is_compact", False)
-            except Exception:
-                compact = False
-        _configure_ui_ttk_styles(widget, mode=m, compact=compact)
+        try:
+            sm = _get_screen_metrics(widget)
+            compact = sm.get("is_compact", False)
+            tiny = sm.get("is_tiny", False)
+            wide = sm.get("is_wide", False)
+        except Exception:
+            compact, tiny, wide = False, False, False
+        _configure_ui_ttk_styles(widget, mode=m, compact=compact, tiny=tiny, wide=wide)
 
     if not _is_color_swatch_widget(widget):
         cls_name = widget.winfo_class()
@@ -3388,7 +3472,8 @@ def apply_ui_theme(widget, mode: str = None):
         apply_ui_theme(ch, mode=m)
 
 
-apply_dark_glass_theme = apply_ui_theme
+def apply_dark_glass_theme(widget, mode: str = "dark"):
+    return apply_ui_theme(widget, mode=mode)
 
 
 class AnimatedHeaderBanner(tk.Frame):
@@ -3849,23 +3934,32 @@ class ShimmerProgressBar(tk.Frame):
         except Exception:
             pass
 
-# Screen-adaptive layout helpers (works cleanly on 7-inch 800x480/1024x600 up to Retina/4K displays)
+# Screen-adaptive layout helpers (works cleanly on 7-inch 800x480/1024x600 up to 15-17"+ FHD/QHD/4K)
 def _get_screen_metrics(widget):
     try:
         sw = max(320, int(widget.winfo_screenwidth()))
         sh = max(240, int(widget.winfo_screenheight()))
     except Exception:
         sw, sh = 1280, 800
-    is_tiny = (sw <= 900 or sh <= 540)
-    is_compact = (sw <= 1150 or sh <= 680)
-    return {"sw": sw, "sh": sh, "is_tiny": is_tiny, "is_compact": is_compact}
+    is_tiny = (sw <= 920 or sh <= 560)
+    is_compact = (sw <= 1280 or sh <= 760)
+    is_wide = (sw >= 1500 and sh >= 860)
+    return {
+        "sw": sw,
+        "sh": sh,
+        "is_tiny": is_tiny,
+        "is_compact": is_compact,
+        "is_wide": is_wide,
+        "padx": 6 if is_tiny else (8 if is_compact else (12 if is_wide else 10)),
+        "pady": 4 if is_tiny else (6 if is_compact else (10 if is_wide else 8)),
+    }
 
 
 def _apply_responsive_window(win, target_w, target_h, min_w=320, min_h=240):
     m = _get_screen_metrics(win)
     sw, sh = m["sw"], m["sh"]
-    eff_w = min(int(target_w), max(280, sw - 20))
-    eff_h = min(int(target_h), max(220, sh - 48))
+    eff_w = min(int(target_w), max(280, sw - 24))
+    eff_h = min(int(target_h), max(220, sh - 54))
     eff_min_w = min(int(min_w), eff_w)
     eff_min_h = min(int(min_h), eff_h)
     x = max(0, (sw - eff_w) // 2)
@@ -3878,10 +3972,11 @@ def _apply_responsive_window(win, target_w, target_h, min_w=320, min_h=240):
     return m
 
 
-def _compute_side_panel_width(widget, preferred=400, min_w=240, max_ratio=0.40):
+def _compute_side_panel_width(widget, preferred=410, min_w=230, max_ratio=0.39):
     m = _get_screen_metrics(widget)
+    eff_pref = preferred + (30 if m["is_wide"] else (-25 if m["is_compact"] else 0))
     capped = int(m["sw"] * max_ratio)
-    return max(min_w, min(preferred, capped))
+    return max(min_w, min(eff_pref, capped))
 
 
 def _make_scrollable_frame(parent, bg="#FFFFFF", padx=10, pady=8):
@@ -3902,20 +3997,42 @@ def _make_scrollable_frame(parent, bg="#FFFFFF", padx=10, pady=8):
 
     def _on_wheel(ev):
         try:
-            if getattr(ev, "delta", 0) != 0:
+            bbox = canvas.bbox("all")
+            if not bbox or (bbox[3] - bbox[1]) <= canvas.winfo_height():
+                return
+            if getattr(ev, "num", None) == 4:
+                canvas.yview_scroll(-1, "units")
+            elif getattr(ev, "num", None) == 5:
+                canvas.yview_scroll(1, "units")
+            elif getattr(ev, "delta", 0) != 0:
                 step = -1 if ev.delta > 0 else 1
                 canvas.yview_scroll(step, "units")
         except Exception:
             pass
 
-    canvas.bind("<MouseWheel>", _on_wheel)
-    inner.bind("<MouseWheel>", _on_wheel)
+    def _bind_wheel_tree(_ev=None):
+        try:
+            canvas.bind_all("<MouseWheel>", _on_wheel)
+            canvas.bind_all("<Button-4>", _on_wheel)
+            canvas.bind_all("<Button-5>", _on_wheel)
+        except Exception:
+            pass
 
+    def _unbind_wheel_tree(_ev=None):
+        try:
+            canvas.unbind_all("<MouseWheel>")
+            canvas.unbind_all("<Button-4>")
+            canvas.unbind_all("<Button-5>")
+        except Exception:
+            pass
+
+    holder.bind("<Enter>", _bind_wheel_tree, add="+")
+    holder.bind("<Leave>", _unbind_wheel_tree, add="+")
     return inner, canvas
 
 
 def _make_responsive_split(parent, preferred_width=400, min_w=230, max_ratio=0.40, scrollable=True, bg="#FFFFFF", padx=10, pady=8):
-    paned = tk.PanedWindow(parent, orient=tk.HORIZONTAL, sashwidth=5, bg="#CBD5E1", bd=0, relief=tk.FLAT)
+    paned = tk.PanedWindow(parent, orient=tk.HORIZONTAL, sashwidth=6, bg="#CBD5E1", bd=0, relief=tk.FLAT)
     paned.pack(fill=tk.BOTH, expand=True)
     pane_w = _compute_side_panel_width(parent, preferred=preferred_width, min_w=min_w, max_ratio=max_ratio)
 
@@ -3929,6 +4046,71 @@ def _make_responsive_split(parent, preferred_width=400, min_w=230, max_ratio=0.4
         left_inner, _ = _make_scrollable_frame(left_outer, bg=bg, padx=padx, pady=pady)
         return left_inner, left_outer, right_panel, pane_w
     return left_outer, left_outer, right_panel, pane_w
+
+
+def _enable_responsive_flow(container, items, pad_x=3, pad_y=3):
+    """Reflow toolbar widgets into 1 or multiple balanced rows automatically when width changes."""
+    container._abi_flow_items = list(items)
+    container._abi_flow_after = None
+
+    def _do_layout():
+        try:
+            if not container.winfo_exists():
+                return
+            avail_w = container.winfo_width()
+            if avail_w < 80:
+                return
+            px0 = int(container.cget("padx") or 4)
+            py0 = int(container.cget("pady") or 3)
+            max_x = max(avail_w - px0, px0 + 40)
+            cx = px0
+            cy = py0
+            row_h = 0
+            placed_in_row = False
+            for w in container._abi_flow_items:
+                try:
+                    w.update_idletasks()
+                    rw = max(14, w.winfo_reqwidth())
+                    rh = max(20, w.winfo_reqheight())
+                    is_sep = (w.winfo_class() == "TSeparator")
+                    if is_sep:
+                        rw = 4
+                        rh = max(18, row_h or 24)
+                    if placed_in_row and (cx + rw > max_x):
+                        cx = px0
+                        cy += row_h + pad_y
+                        row_h = 0
+                        placed_in_row = False
+                        if is_sep:
+                            w.place_forget()
+                            continue
+                    w.place(x=cx, y=cy, width=rw, height=rh)
+                    cx += rw + pad_x
+                    if rh > row_h:
+                        row_h = rh
+                    placed_in_row = True
+                except Exception:
+                    pass
+            total_h = max(32, cy + row_h + py0)
+            if int(container.cget("height") or 0) != total_h:
+                container.pack_propagate(False)
+                container.configure(height=total_h)
+        except Exception:
+            pass
+
+    def _sched(_e=None):
+        try:
+            if container._abi_flow_after:
+                container.after_cancel(container._abi_flow_after)
+        except Exception:
+            pass
+        try:
+            container._abi_flow_after = container.after(20, _do_layout)
+        except Exception:
+            pass
+
+    container.bind("<Configure>", _sched, add="+")
+    container.after(40, _do_layout)
 
 
 # macOS typography helper
@@ -8750,68 +8932,25 @@ class EmbeddedPdfViewer(tk.Frame):
         # Viewer Toolbar
 
         self.toolbar = tk.Frame(self, bg="#E2E8F0", padx=6, pady=4, relief=tk.RAISED, bd=1)
-
         self.toolbar.pack(side=tk.TOP, fill=tk.X)
 
-
-
         self.btn_open = ttk.Button(self.toolbar, text="📂 Open PDF", style="Tool3D.TButton", command=self.browse_pdf)
-
-        self.btn_open.pack(side=tk.LEFT, padx=3)
-
-
-
         self.btn_clear = ttk.Button(self.toolbar, text="🗑️ Clear", style="Tool3D.TButton", command=self.clear_pdf, state=tk.DISABLED)
-
-        self.btn_clear.pack(side=tk.LEFT, padx=3)
-
-
-
         sep = ttk.Separator(self.toolbar, orient=tk.VERTICAL)
-
-        sep.pack(side=tk.LEFT, fill=tk.Y, padx=6)
-
-
-
         self.btn_prev = ttk.Button(self.toolbar, text="◀ Prev", style="Tool3D.TButton", command=self.prev_page, state=tk.DISABLED)
-
-        self.btn_prev.pack(side=tk.LEFT, padx=2)
-
-
-
         self.lbl_page = tk.Label(self.toolbar, text="Page: 0 / 0", font=get_sys_font(8, "bold"), fg="#1E293B", bg="#E2E8F0")
-
-        self.lbl_page.pack(side=tk.LEFT, padx=6)
-
-
-
         self.btn_next = ttk.Button(self.toolbar, text="Next ▶", style="Tool3D.TButton", command=self.next_page, state=tk.DISABLED)
-
-        self.btn_next.pack(side=tk.LEFT, padx=2)
-
-
-
+        flow_items = [self.btn_open, self.btn_clear, sep, self.btn_prev, self.lbl_page, self.btn_next]
         sep2 = ttk.Separator(self.toolbar, orient=tk.VERTICAL)
-
-        sep2.pack(side=tk.LEFT, fill=tk.Y, padx=6)
-
-
-
-        ttk.Button(self.toolbar, text="🔍 Zoom In (+)", style="Tool3D.TButton", command=self.zoom_in).pack(side=tk.LEFT, padx=2)
-
-        ttk.Button(self.toolbar, text="🔍 Zoom Out (-)", style="Tool3D.TButton", command=self.zoom_out).pack(side=tk.LEFT, padx=2)
-
-
-
+        btn_zin = ttk.Button(self.toolbar, text="🔍 Zoom +", style="Tool3D.TButton", command=self.zoom_in)
+        btn_zout = ttk.Button(self.toolbar, text="🔍 Zoom -", style="Tool3D.TButton", command=self.zoom_out)
+        flow_items.extend([sep2, btn_zin, btn_zout])
         if self.allow_drawing:
-
+            sep3 = ttk.Separator(self.toolbar, orient=tk.VERTICAL)
+            btn_clr_box = ttk.Button(self.toolbar, text="Clear Boxes", style="Tool3D.TButton", command=self.clear_boxes)
             self.btn_draw = ttk.Button(self.toolbar, text="✏️ Draw Signature Box", style="Primary3D.TButton", command=self.toggle_draw_mode, state=tk.DISABLED)
-
-            self.btn_draw.pack(side=tk.RIGHT, padx=4)
-
-            ttk.Button(self.toolbar, text="Clear Boxes", style="Tool3D.TButton", command=self.clear_boxes).pack(side=tk.RIGHT, padx=2)
-
-
+            flow_items.extend([sep3, btn_clr_box, self.btn_draw])
+        _enable_responsive_flow(self.toolbar, flow_items, pad_x=4, pad_y=3)
 
         # Canvas Frame with double Scrollbars
 
@@ -9689,9 +9828,8 @@ class PdfVirtualEditor(tk.Frame):
 
             )
 
-            btn.pack(side=tk.LEFT, padx=2)
-
             self.tool_buttons[t_key] = btn
+        _enable_responsive_flow(tool_ribbon, list(self.tool_buttons.values()), pad_x=3, pad_y=3)
 
 
 
@@ -13448,222 +13586,111 @@ class PdfVirtualEditor(tk.Frame):
 # ==========================================
 
 class SignatureSettingsDialog:
-
     """Settings popup dialog for configuring Reason, Location, TSA, Custom Logo, Password Protection and Appearance."""
-
     def __init__(self, parent, app):
-
         self.dialog = tk.Toplevel(parent)
-
         self.dialog.title("⚙️ Signature Details, Logo & Security Settings")
-
-        _apply_responsive_window(self.dialog, 560, 600, 330, 280)
-
+        _apply_responsive_window(self.dialog, 660, 680, 340, 280)
         self.dialog.transient(parent)
-
         apply_app_icon(self.dialog)
-
         self.app = app
-
         self.logo_preview_img = None
 
+        scr = _get_screen_metrics(self.dialog)
+        wrap_w = max(260, min(580, scr["sw"] - 90))
 
-
-        outer = tk.Frame(self.dialog, bg="#F1F5F9", padx=14, pady=12)
-
+        outer = tk.Frame(self.dialog, bg="#F1F5F9", padx=scr["padx"] + 2, pady=scr["pady"] + 2)
         outer.pack(fill=tk.BOTH, expand=True)
 
+        # Bottom Close Button MUST be packed BEFORE scrollable body so it spans full width at bottom!
+        btn_bot = tk.Frame(outer, bg="#F1F5F9", pady=4)
+        btn_bot.pack(side=tk.BOTTOM, fill=tk.X, pady=(8, 0))
+        ttk.Button(btn_bot, text="✓ Save & Close Settings", style="Primary3D.TButton", command=self._save_and_close).pack(side=tk.RIGHT, padx=2)
+        ttk.Button(btn_bot, text="Cancel", style="Tool3D.TButton", command=self.dialog.destroy).pack(side=tk.RIGHT, padx=6)
 
-
-        canvas = tk.Canvas(outer, bg="#F1F5F9", bd=0, highlightthickness=0)
-
-        scrollbar = ttk.Scrollbar(outer, orient="vertical", command=canvas.yview)
-
-        scroll_frame = tk.Frame(canvas, bg="#F1F5F9")
-
-        scroll_frame.bind("<Configure>", lambda e: canvas.configure(scrollregion=canvas.bbox("all")))
-
-        canvas.create_window((0, 0), window=scroll_frame, anchor="nw")
-
-        canvas.configure(yscrollcommand=scrollbar.set)
-
-        canvas.pack(side="left", fill="both", expand=True)
-
-        scrollbar.pack(side="right", fill="y")
-
-        canvas.bind("<Configure>", lambda e: canvas.itemconfigure(1, width=e.width))
-
-
+        body = tk.Frame(outer, bg="#F1F5F9")
+        body.pack(side=tk.TOP, fill=tk.BOTH, expand=True)
+        scroll_frame, _ = _make_scrollable_frame(body, bg="#F1F5F9", padx=4, pady=4)
 
         # 1. Cryptographic Details & TSA Card
-
-        c1 = tk.Frame(scroll_frame, bg="#FFFFFF", relief=tk.RAISED, bd=1, padx=12, pady=10)
-
-        c1.pack(fill=tk.X, pady=(0, 8))
-
+        c1 = tk.Frame(scroll_frame, bg="#FFFFFF", relief=tk.RAISED, bd=1, padx=14, pady=12)
+        c1.pack(fill=tk.X, pady=(0, 10))
         tk.Label(c1, text="1. Cryptographic Details & Time-Stamp (TSA)", font=get_sys_font(10, "bold"), fg="#1E40AF", bg="#FFFFFF").pack(anchor=tk.W, pady=(0, 6))
 
-
-
         grid = tk.Frame(c1, bg="#FFFFFF")
-
         grid.pack(fill=tk.X)
-
-
-
         tk.Label(grid, text="Hash Algorithm:", font=get_sys_font(8, "bold"), bg="#FFFFFF").grid(row=0, column=0, sticky="w", pady=4)
-
-        ttk.Combobox(grid, textvariable=app.sign_hash_var, values=["SHA-256", "SHA-384", "SHA-512"], state="readonly", font=get_sys_font(8)).grid(row=0, column=1, sticky="ew", padx=6, pady=4)
-
-
-
+        ttk.Combobox(grid, textvariable=app.sign_hash_var, values=["SHA-256", "SHA-384", "SHA-512"], state="readonly", font=get_sys_font(8)).grid(row=0, column=1, sticky="ew", padx=(8, 2), pady=4)
         tk.Label(grid, text="Time-Stamp (TSA):", font=get_sys_font(8, "bold"), bg="#FFFFFF").grid(row=1, column=0, sticky="w", pady=4)
-
-        ttk.Combobox(grid, textvariable=app.sign_tsa_var, values=["DigiCert TSA (Recommended)", "FreeTSA.org", "None"], state="readonly", font=get_sys_font(8)).grid(row=1, column=1, sticky="ew", padx=6, pady=4)
-
+        ttk.Combobox(grid, textvariable=app.sign_tsa_var, values=["DigiCert TSA (Recommended)", "FreeTSA.org", "None"], state="readonly", font=get_sys_font(8)).grid(row=1, column=1, sticky="ew", padx=(8, 2), pady=4)
         grid.columnconfigure(1, weight=1)
 
-
-
         # 2. Custom Signature Logo Card
-
-        c2 = tk.Frame(scroll_frame, bg="#FFFFFF", relief=tk.RAISED, bd=1, padx=12, pady=10)
-
-        c2.pack(fill=tk.X, pady=(0, 8))
-
+        c2 = tk.Frame(scroll_frame, bg="#FFFFFF", relief=tk.RAISED, bd=1, padx=14, pady=12)
+        c2.pack(fill=tk.X, pady=(0, 10))
         tk.Label(c2, text="2. Custom Company Logo / Stamp in Signature", font=get_sys_font(10, "bold"), fg="#1E40AF", bg="#FFFFFF").pack(anchor=tk.W, pady=(0, 4))
-
-        tk.Label(c2, text="Draw your company logo or seal alongside certificate details inside the signature box:", font=get_sys_font(8), fg="#64748B", bg="#FFFFFF").pack(anchor=tk.W, pady=(0, 6))
-
-
-
+        tk.Label(c2, text="Draw your company logo or seal alongside certificate details inside the signature box:", font=get_sys_font(8), fg="#64748B", bg="#FFFFFF", wraplength=wrap_w, justify="left").pack(anchor=tk.W, pady=(0, 6))
         tk.Checkbutton(c2, text="Include Custom Logo Image in Digital Signature Stamp", variable=app.sign_include_logo, font=get_sys_font(8, "bold"), fg="#0E7490", bg="#FFFFFF").pack(anchor=tk.W, pady=(0, 4))
 
-
-
         logo_row = tk.Frame(c2, bg="#FFFFFF")
-
-        logo_row.pack(fill=tk.X, pady=(2, 4))
-
-        ttk.Entry(logo_row, textvariable=app.sign_custom_logo_path, font=get_sys_font(8)).pack(side=tk.LEFT, fill=tk.X, expand=True, padx=(0, 4))
-
+        logo_row.pack(fill=tk.X, pady=(2, 6))
+        ttk.Entry(logo_row, textvariable=app.sign_custom_logo_path, font=get_sys_font(8)).pack(side=tk.LEFT, fill=tk.X, expand=True, padx=(0, 6))
         ttk.Button(logo_row, text="Browse Logo...", style="Tool3D.TButton", command=self._browse_logo).pack(side=tk.LEFT, padx=2)
-
         ttk.Button(logo_row, text="Clear", style="Tool3D.TButton", command=self._clear_logo).pack(side=tk.LEFT, padx=2)
 
-
-
         self.lbl_logo_preview = tk.Label(c2, text="[No logo selected]", font=get_sys_font(7, "italic"), fg="#94A3B8", bg="#F8FAFC", bd=1, relief=tk.SOLID, width=20, height=2)
-
-        self.lbl_logo_preview.pack(anchor=tk.W, pady=(4, 2))
-
+        self.lbl_logo_preview.pack(anchor=tk.W, pady=(2, 2))
         self._update_logo_preview()
 
-
-
         # 3. Document Protection & Password Encryption Card
-
-        c3 = tk.Frame(scroll_frame, bg="#FFFFFF", relief=tk.RAISED, bd=1, padx=12, pady=10)
-
-        c3.pack(fill=tk.X, pady=(0, 8))
-
+        c3 = tk.Frame(scroll_frame, bg="#FFFFFF", relief=tk.RAISED, bd=1, padx=14, pady=12)
+        c3.pack(fill=tk.X, pady=(0, 10))
         tk.Label(c3, text="3. Document Security & Password Protection", font=get_sys_font(10, "bold"), fg="#1E40AF", bg="#FFFFFF").pack(anchor=tk.W, pady=(0, 4))
-
-        tk.Label(c3, text="Secure the output PDF with high-grade AES-256 password encryption upon signing:", font=get_sys_font(8), fg="#64748B", bg="#FFFFFF").pack(anchor=tk.W, pady=(0, 6))
-
-
-
-        tk.Checkbutton(c3, text="🔒 Protect Signed PDF Document with Password (AES-256)", variable=app.sign_protect_pdf, font=get_sys_font(8, "bold"), fg="#B45309", bg="#FFFFFF").pack(anchor=tk.W, pady=(0, 4))
-
-
+        tk.Label(c3, text="Secure the output PDF with high-grade AES-256 password encryption upon signing:", font=get_sys_font(8), fg="#64748B", bg="#FFFFFF", wraplength=wrap_w, justify="left").pack(anchor=tk.W, pady=(0, 6))
+        tk.Checkbutton(c3, text="🔒 Protect Signed PDF Document with Password (AES-256)", variable=app.sign_protect_pdf, font=get_sys_font(8, "bold"), fg="#B45309", bg="#FFFFFF").pack(anchor=tk.W, pady=(0, 6))
 
         pass_row = tk.Frame(c3, bg="#FFFFFF")
-
         pass_row.pack(fill=tk.X, pady=(2, 2))
-
         tk.Label(pass_row, text="PDF Password:", font=get_sys_font(8, "bold"), bg="#FFFFFF").pack(side=tk.LEFT)
-
-        self.ent_pass = ttk.Entry(pass_row, textvariable=app.sign_pdf_password, show="*", font=get_sys_font(8), width=24)
-
-        self.ent_pass.pack(side=tk.LEFT, padx=6)
-
+        self.ent_pass = ttk.Entry(pass_row, textvariable=app.sign_pdf_password, show="*", font=get_sys_font(8), width=22)
+        self.ent_pass.pack(side=tk.LEFT, fill=tk.X, expand=True, padx=6)
         self.btn_toggle_pass = ttk.Button(pass_row, text="Show", style="Tool3D.TButton", width=6, command=self._toggle_pass_visibility)
-
         self.btn_toggle_pass.pack(side=tk.LEFT)
 
-
-
         # 4. Signature Stamp Visual Display Elements Card
-
-        c4 = tk.Frame(scroll_frame, bg="#FFFFFF", relief=tk.RAISED, bd=1, padx=12, pady=10)
-
-        c4.pack(fill=tk.X, pady=(0, 8))
-
+        c4 = tk.Frame(scroll_frame, bg="#FFFFFF", relief=tk.RAISED, bd=1, padx=14, pady=12)
+        c4.pack(fill=tk.X, pady=(0, 10))
         tk.Label(c4, text="4. Signature Stamp Visual Display Elements", font=get_sys_font(10, "bold"), fg="#1E40AF", bg="#FFFFFF").pack(anchor=tk.W, pady=(0, 4))
-
-        tk.Label(c4, text="Select which elements to include in the visual digital signature stamp (saved permanently):", font=get_sys_font(8), fg="#64748B", bg="#FFFFFF").pack(anchor=tk.W, pady=(0, 6))
-
-
+        tk.Label(c4, text="Select which elements to include in the visual digital signature stamp (saved permanently):", font=get_sys_font(8), fg="#64748B", bg="#FFFFFF", wraplength=wrap_w, justify="left").pack(anchor=tk.W, pady=(0, 6))
 
         grid4 = tk.Frame(c4, bg="#FFFFFF")
-
         grid4.pack(fill=tk.X)
-
         elements = [
-
             ("Signer Full Name", app.show_name_var),
-
             ("Organization / Company Name", app.show_org_var),
-
             ("Date and IST Timestamp", app.show_date_var),
-
             ("Signing Reason", app.show_reason_var),
-
             ("Signer Location / Address", app.show_address_var),
-
             ("Certificate Issuer (CA)", app.show_issuer_var),
-
             ("Green Checkmark Watermark", app.show_tick_var),
-
             ("Outer Box Border", app.show_border_var),
-
         ]
-
+        cols = 1 if scr["is_tiny"] else 2
         for idx, (label, var) in enumerate(elements):
-
-            row = idx // 2
-
-            col = idx % 2
-
-            tk.Checkbutton(grid4, text=label, variable=var, font=get_sys_font(8, "bold"), fg="#1E293B", bg="#FFFFFF", anchor="w").grid(row=row, column=col, sticky="w", padx=8, pady=3)
-
+            row = idx // cols
+            col = idx % cols
+            tk.Checkbutton(grid4, text=label, variable=var, font=get_sys_font(8, "bold"), fg="#1E293B", bg="#FFFFFF", anchor="w").grid(row=row, column=col, sticky="w", padx=6, pady=3)
         grid4.columnconfigure(0, weight=1)
-
-        grid4.columnconfigure(1, weight=1)
-
-
+        if cols > 1:
+            grid4.columnconfigure(1, weight=1)
 
         # Quick Shortcut to General & Server Settings
-
-        c_link = tk.Frame(scroll_frame, bg="#F0FDF4", relief=tk.SOLID, bd=1, padx=12, pady=8)
-
-        c_link.pack(fill=tk.X, pady=(0, 8))
-
-        tk.Label(c_link, text="⚙️ Looking for Local API Server or Version Updates?", font=get_sys_font(8, "bold"), fg="#065F46", bg="#F0FDF4").pack(anchor=tk.W)
-
-        tk.Label(c_link, text="Local API Server controls and Software Update settings have been relocated to the main ⚙ Settings window.", font=get_sys_font(8), fg="#047857", bg="#F0FDF4").pack(anchor=tk.W, pady=(2, 6))
-
+        c_link = tk.Frame(scroll_frame, bg="#F0FDF4", relief=tk.SOLID, bd=1, padx=14, pady=10)
+        c_link.pack(fill=tk.X, pady=(0, 6))
+        tk.Label(c_link, text="⚙️ Looking for Local API Server, Appearance or Version Updates?", font=get_sys_font(8, "bold"), fg="#065F46", bg="#F0FDF4").pack(anchor=tk.W)
+        tk.Label(c_link, text="Local API Server, Appearance Theme, WhatsApp/Email & Update settings are in the main Settings dialog.", font=get_sys_font(8), fg="#047857", bg="#F0FDF4", wraplength=wrap_w, justify="left").pack(anchor=tk.W, pady=(2, 6))
         ttk.Button(c_link, text="⚙️ Open General & Server Settings Dialog", style="Tool3D.TButton", command=lambda: (self.dialog.destroy(), SettingsDialog(self.app.root, self.app))).pack(anchor=tk.W)
 
-
-
-        # Bottom Close Button
-
-        btn_bot = tk.Frame(outer, bg="#F1F5F9")
-
-        btn_bot.pack(fill=tk.X, pady=(4, 0))
-
-        ttk.Button(btn_bot, text="✓ Save & Close Settings", style="Primary3D.TButton", command=self._save_and_close).pack(side=tk.RIGHT)
 
 
 
@@ -14030,7 +14057,7 @@ class SettingsDialog:
 
         self.dialog.title(f"⚙️ Settings & Hardware Token Drivers [{CURRENT_OS}]")
 
-        _apply_responsive_window(self.dialog, 860, 680, 360, 300)
+        _apply_responsive_window(self.dialog, 960, 700, 350, 290)
 
         self.dialog.transient(parent)
 
@@ -14068,7 +14095,9 @@ class SettingsDialog:
 
         tab_lic_wrap = ttk.Frame(self.notebook)
 
-        self.notebook.add(tab_lic_wrap, text="🛡️ License & Validity")
+        scr = _get_screen_metrics(self.dialog)
+        c_tabs = scr["is_compact"]
+        self.notebook.add(tab_lic_wrap, text="🛡️ License" if c_tabs else "🛡️ License & Validity")
 
         tab_lic, _ = _make_scrollable_frame(tab_lic_wrap, bg="#F1F5F9", padx=8, pady=8)
 
@@ -14078,7 +14107,7 @@ class SettingsDialog:
 
         # Tab 2: Local API Server
         tab_srv_wrap = ttk.Frame(self.notebook)
-        self.notebook.add(tab_srv_wrap, text="🚀 Local API Server")
+        self.notebook.add(tab_srv_wrap, text="🚀 API Server" if c_tabs else "🚀 Local API Server")
         tab_srv, _ = _make_scrollable_frame(tab_srv_wrap, bg="#F1F5F9", padx=8, pady=8)
         self._build_server_tab(tab_srv)
 
@@ -14088,7 +14117,7 @@ class SettingsDialog:
 
         tab_upd_wrap = ttk.Frame(self.notebook)
 
-        self.notebook.add(tab_upd_wrap, text="🔄 Software Updates & Versions")
+        self.notebook.add(tab_upd_wrap, text="🔄 Updates" if c_tabs else "🔄 Software Updates")
 
         tab_upd, _ = _make_scrollable_frame(tab_upd_wrap, bg="#F1F5F9", padx=8, pady=8)
 
@@ -14100,14 +14129,14 @@ class SettingsDialog:
 
         tab_drv_wrap = ttk.Frame(self.notebook)
 
-        self.notebook.add(tab_drv_wrap, text="🔌 Token Drivers & Diagnostics")
+        self.notebook.add(tab_drv_wrap, text="🔌 Drivers" if c_tabs else "🔌 Drivers & Diagnostics")
 
         tab_drv, _ = _make_scrollable_frame(tab_drv_wrap, bg="#F1F5F9", padx=8, pady=8)
 
         self._build_drivers_tab(tab_drv)
 
         tab_deliv_wrap = ttk.Frame(self.notebook)
-        self.notebook.add(tab_deliv_wrap, text="📲 WhatsApp & Email")
+        self.notebook.add(tab_deliv_wrap, text="📲 WA & Email" if c_tabs else "📲 WhatsApp & Email")
         tab_deliv, _ = _make_scrollable_frame(tab_deliv_wrap, bg="#F1F5F9", padx=8, pady=8)
         self._build_delivery_tab(tab_deliv)
 
@@ -14640,13 +14669,14 @@ class SettingsDialog:
 
 
 
-        theme_box = tk.Frame(parent, bg="#EFF6FF", relief=tk.SOLID, bd=1, padx=12, pady=8)
-        theme_box.pack(fill=tk.X, pady=(0, 8))
-        tk.Label(theme_box, text="🎨 Interface Appearance Theme (Light & Dark Both Supported)", font=get_sys_font(9, "bold"), fg="#1E40AF", bg="#EFF6FF").pack(anchor=tk.W)
+        theme_box = tk.Frame(parent, bg="#EFF6FF", relief=tk.SOLID, bd=1, padx=12, pady=10)
+        theme_box.pack(fill=tk.X, pady=(0, 10))
+        tk.Label(theme_box, text="🎨 Interface Appearance Theme (Auto System / Dark / Light)", font=get_sys_font(9, "bold"), fg="#1E40AF", bg="#EFF6FF").pack(anchor=tk.W)
         th_row = tk.Frame(theme_box, bg="#EFF6FF")
-        th_row.pack(fill=tk.X, pady=(4, 0))
-        tk.Radiobutton(th_row, text="🌙 3D Dark-Glass (Crimson Glow)", variable=self.main_app.theme_mode_var, value="dark", command=lambda: self.main_app.switch_ui_theme("dark"), font=get_sys_font(8, "bold"), bg="#EFF6FF").pack(side=tk.LEFT, padx=(0, 14))
-        tk.Radiobutton(th_row, text="☀️ 3D Light-Glass (Clean Professional)", variable=self.main_app.theme_mode_var, value="light", command=lambda: self.main_app.switch_ui_theme("light"), font=get_sys_font(8, "bold"), bg="#EFF6FF").pack(side=tk.LEFT)
+        th_row.pack(fill=tk.X, pady=(6, 0))
+        tk.Radiobutton(th_row, text="🖥️ System Auto (Match OS)", variable=self.main_app.theme_mode_var, value="auto", command=lambda: self.main_app.switch_ui_theme("auto"), font=get_sys_font(8, "bold"), bg="#EFF6FF").pack(side=tk.LEFT, padx=(0, 14))
+        tk.Radiobutton(th_row, text="🌙 3D Dark-Glass", variable=self.main_app.theme_mode_var, value="dark", command=lambda: self.main_app.switch_ui_theme("dark"), font=get_sys_font(8, "bold"), bg="#EFF6FF").pack(side=tk.LEFT, padx=(0, 14))
+        tk.Radiobutton(th_row, text="☀️ 3D Light-Glass", variable=self.main_app.theme_mode_var, value="light", command=lambda: self.main_app.switch_ui_theme("light"), font=get_sys_font(8, "bold"), bg="#EFF6FF").pack(side=tk.LEFT)
 
         renew_box = tk.Frame(parent, bg="#F0FDF4", relief=tk.SOLID, bd=1, padx=12, pady=10)
 
@@ -14699,14 +14729,8 @@ class SettingsDialog:
 
 
     def _build_drivers_tab(self, parent):
-        canvas = tk.Canvas(parent, bg="#F1F5F9", bd=0, highlightthickness=0)
-        scrollbar = ttk.Scrollbar(parent, orient="vertical", command=canvas.yview)
-        scroll_frame = tk.Frame(canvas, bg="#F1F5F9")
-        scroll_frame.bind("<Configure>", lambda e: canvas.configure(scrollregion=canvas.bbox("all")))
-        canvas.create_window((0, 0), window=scroll_frame, anchor="nw")
-        canvas.configure(yscrollcommand=scrollbar.set)
-        canvas.pack(side="left", fill="both", expand=True)
-        scrollbar.pack(side="right", fill="y")
+
+        scroll_frame = parent
 
         c1 = tk.Frame(scroll_frame, bg="#FFFFFF", relief=tk.RAISED, bd=1, padx=12, pady=10)
         c1.pack(fill=tk.X, padx=4, pady=(0, 10))
@@ -16633,7 +16657,7 @@ class VisualPdfSignerApp:
 
 
 
-        self.theme_mode_var = tk.StringVar(value=get_ui_theme_mode())
+        self.theme_mode_var = tk.StringVar(value=get_ui_theme_pref())
         load_signature_settings(self)
         self.last_output_path = None
         self._delivery_cfg = DirectDeliveryManager.load_config()
@@ -17163,11 +17187,15 @@ class VisualPdfSignerApp:
         except Exception:
             pass
         apply_ui_theme(self.root, mode=get_ui_theme_mode())
+        try:
+            self.root.after(4500, self._poll_system_theme)
+        except Exception:
+            pass
 
     def switch_ui_theme(self, mode: str):
         tm = set_ui_theme_mode(mode)
         if hasattr(self, "theme_mode_var"):
-            self.theme_mode_var.set(tm)
+            self.theme_mode_var.set(get_ui_theme_pref())
         save_signature_settings(self)
         if hasattr(self, "btn_theme_toggle"):
             try:
@@ -17186,6 +17214,30 @@ class VisualPdfSignerApp:
     def toggle_ui_theme(self):
         nxt = "light" if get_ui_theme_mode() == "dark" else "dark"
         self.switch_ui_theme(nxt)
+
+    def _poll_system_theme(self):
+        try:
+            if not self.root.winfo_exists():
+                return
+            if get_ui_theme_pref() == "auto":
+                cur_eff = ACTIVE_UI_THEME
+                sys_eff = detect_system_theme_mode()
+                if sys_eff != cur_eff:
+                    set_ui_theme_mode("auto")
+                    if hasattr(self, "btn_theme_toggle"):
+                        is_t = _get_screen_metrics(self.root).get("is_tiny", False)
+                        lbl = ("☀️" if sys_eff == "dark" else "🌙") if is_t else ("☀️ Light" if sys_eff == "dark" else "🌙 Dark")
+                        self.btn_theme_toggle.config(text=lbl)
+                    apply_ui_theme(self.root, mode=sys_eff)
+                    for ch in list(self.root.winfo_children()):
+                        if isinstance(ch, tk.Toplevel):
+                            apply_ui_theme(ch, mode=sys_eff)
+        except Exception:
+            pass
+        try:
+            self.root.after(4500, self._poll_system_theme)
+        except Exception:
+            pass
 
     def set_ui_activity(self, busy: bool, status_text: str = None):
         try:
