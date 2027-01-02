@@ -70,6 +70,7 @@ import smtplib
 import ssl
 import difflib
 import gc
+import math
 from email.message import EmailMessage
 from datetime import datetime, timezone, timedelta
 
@@ -2481,6 +2482,816 @@ class DirectDeliveryManager:
         return recips
 
 
+
+
+# =====================================================================
+# 0.46. 3D DARK-GLASS, CRIMSON-GLOW & ANIMATED LIGHT-SWEEP THEME ENGINE
+# =====================================================================
+DARK_THEME = {
+    "root_bg": "#0b0e16",
+    "pane_bg": "#101521",
+    "card_bg": "#141a29",
+    "card_hi": "#1a2234",
+    "card_alt": "#171e2f",
+    "input_bg": "#0d121c",
+    "text_fg": "#e9edf5",
+    "muted_fg": "#b4bfd6",
+    "dim_fg": "#9fb0d1",
+    "title_fg": "#ff6b72",
+    "crimson": "#e5242b",
+    "crimson_hi": "#ff4b55",
+    "crimson_mid": "#d91b26",
+    "crimson_lo": "#990f17",
+    "border": "#28334a",
+    "border_hi": "#3c4a6b",
+    "focus_ring": "#ff4757",
+}
+
+_LIGHT_TO_DARK_BG = {
+    "#ffffff": "#141a29",
+    "white": "#141a29",
+    "#f8fafc": "#171e2f",
+    "#f1f5f9": "#0b0e16",
+    "#e2e8f0": "#171e2f",
+    "#cbd5e1": "#101521",
+    "#94a3b8": "#101521",
+    "#64748b": "#0d121c",
+    "#eff6ff": "#131d31",
+    "#dbeafe": "#182540",
+    "#f0fdf4": "#0f221b",
+    "#ecfdf5": "#0f221b",
+    "#dcfce7": "#122920",
+    "#fef2f2": "#251219",
+    "#fee2e2": "#2b141c",
+    "#fef3c7": "#241d11",
+    "#fffbeb": "#211b10",
+    "#1e3a8a": "#141a29",
+    "systembuttonface": "#101521",
+}
+
+_LIGHT_TO_DARK_FG = {
+    "#000000": "#f3f6fc",
+    "black": "#f3f6fc",
+    "#0f172a": "#f3f6fc",
+    "#1e293b": "#e9edf5",
+    "#334155": "#d4dcf0",
+    "#475569": "#b4bfd6",
+    "#64748b": "#9fb0d1",
+    "#1e3a8a": "#ff6b72",
+    "#1e40af": "#ff6b72",
+    "#1d4ed8": "#ff7a82",
+    "#0284c7": "#38bdf8",
+    "#0e7490": "#38bdf8",
+    "#047857": "#34d399",
+    "#059669": "#34d399",
+    "#166534": "#4ade80",
+    "#dc2626": "#ff6b72",
+    "#b91c1c": "#ff6b72",
+    "#991b1b": "#fca5a5",
+    "#b45309": "#fbbf24",
+    "#92400e": "#fbbf24",
+    "#7c2d12": "#fda4af",
+    "#bfdbfe": "#9fb0d1",
+}
+
+
+def _apply_dark_titlebar(window):
+    """Enable immersive dark window titlebar on Windows 10/11 + dark root background."""
+    if not window:
+        return
+    try:
+        window.configure(bg=DARK_THEME["root_bg"])
+    except Exception:
+        pass
+    if CURRENT_OS == "Windows":
+        try:
+            window.update_idletasks()
+            hwnd = ctypes.windll.user32.GetParent(window.winfo_id()) or window.winfo_id()
+            val = ctypes.c_int(1)
+            for attr in (20, 19):
+                ctypes.windll.dwmapi.DwmSetWindowAttribute(hwnd, attr, ctypes.byref(val), ctypes.sizeof(val))
+        except Exception:
+            pass
+
+
+def _is_color_swatch_widget(w) -> bool:
+    if getattr(w, "_abi_keep_bg", False):
+        return True
+    try:
+        if isinstance(w, (tk.Label, tk.Button)):
+            txt = str(w.cget("text")).strip()
+            wd = str(w.cget("width")).strip()
+            if wd.isdigit() and int(wd) <= 4 and txt in ("", "🎨", "✕", "X"):
+                return True
+    except Exception:
+        pass
+    return False
+
+
+def _configure_dark_glass_ttk_styles(root, compact: bool = False):
+    """Apply 3D dark-glass crimson-glow ttk styles globally."""
+    style = ttk.Style(root)
+    if "clam" in style.theme_names():
+        style.theme_use("clam")
+
+    try:
+        root.configure(bg=DARK_THEME["root_bg"])
+        root.option_add("*TCombobox*Listbox*Background", "#141b2b")
+        root.option_add("*TCombobox*Listbox*Foreground", "#f3f6fc")
+        root.option_add("*TCombobox*Listbox*selectBackground", "#d91b26")
+        root.option_add("*TCombobox*Listbox*selectForeground", "#ffffff")
+        root.option_add("*Menu.background", "#141b2b")
+        root.option_add("*Menu.foreground", "#f3f6fc")
+        root.option_add("*Menu.activeBackground", "#d91b26")
+        root.option_add("*Menu.activeForeground", "#ffffff")
+    except Exception:
+        pass
+
+    style.configure(".", background=DARK_THEME["pane_bg"], foreground=DARK_THEME["text_fg"])
+    style.configure("TFrame", background=DARK_THEME["pane_bg"])
+    style.configure("Card.TFrame", background=DARK_THEME["card_bg"])
+    style.configure("TLabelframe", background=DARK_THEME["card_bg"], bordercolor=DARK_THEME["border"], borderwidth=1)
+    style.configure("TLabelframe.Label", background=DARK_THEME["card_bg"], foreground=DARK_THEME["title_fg"], font=get_sys_font(9, "bold"))
+    style.configure("TLabel", background=DARK_THEME["pane_bg"], foreground=DARK_THEME["text_fg"])
+    style.configure("TPanedwindow", background=DARK_THEME["root_bg"])
+
+    # Primary 3D Crimson Glow Button
+    style.configure(
+        "Primary3D.TButton",
+        font=get_sys_font(9, "bold"),
+        background="#d91b26",
+        foreground="#ffffff",
+        bordercolor="#ff757d",
+        darkcolor="#63080e",
+        lightcolor="#ff4b55",
+        borderwidth=2,
+        focuscolor="none",
+        relief="raised",
+        padding=5 if compact else 6,
+    )
+    style.map(
+        "Primary3D.TButton",
+        background=[("disabled", "#232a3a"), ("pressed", "#990f17"), ("active", "#ff3b47")],
+        foreground=[("disabled", "#6c7791"), ("!disabled", "#ffffff")],
+        bordercolor=[("disabled", "#2b3347"), ("active", "#ff9aa0"), ("!disabled", "#ff757d")],
+        relief=[("pressed", "sunken"), ("!pressed", "raised")],
+    )
+
+    # Secondary 3D Dark-Glass Slate Button
+    style.configure(
+        "Tool3D.TButton",
+        font=get_sys_font(8, "bold"),
+        background="#20283c",
+        foreground="#e6ecf8",
+        bordercolor="#445376",
+        darkcolor="#0b0f18",
+        lightcolor="#394769",
+        borderwidth=2,
+        focuscolor="none",
+        relief="raised",
+        padding=3 if compact else 4,
+    )
+    style.map(
+        "Tool3D.TButton",
+        background=[("disabled", "#181e2b"), ("pressed", "#161c2b"), ("active", "#2d3852")],
+        foreground=[("disabled", "#5d677e"), ("active", "#ffffff"), ("!disabled", "#e6ecf8")],
+        bordercolor=[("disabled", "#222a3b"), ("active", "#6c84b8"), ("!disabled", "#445376")],
+        relief=[("pressed", "sunken"), ("!pressed", "raised")],
+    )
+
+    # Buy DSC Metallic Gold/Amber 3D Button
+    style.configure(
+        "BuyDSC.TButton",
+        font=get_sys_font(8, "bold"),
+        background="#b45309",
+        foreground="#ffffff",
+        bordercolor="#fbbf24",
+        darkcolor="#78350f",
+        lightcolor="#f59e0b",
+        borderwidth=2,
+        focuscolor="none",
+        relief="raised",
+        padding=3 if compact else 4,
+    )
+    style.map(
+        "BuyDSC.TButton",
+        background=[("pressed", "#92400e"), ("active", "#d97706")],
+        foreground=[("!disabled", "#ffffff")],
+        bordercolor=[("active", "#fde68a"), ("!disabled", "#fbbf24")],
+        relief=[("pressed", "sunken"), ("!pressed", "raised")],
+    )
+
+    # 3D Dark-Glass Notebook & Crimson Active Tabs
+    style.configure("TNotebook", background=DARK_THEME["root_bg"], bordercolor=DARK_THEME["border"], borderwidth=1, tabmargins=[6, 4, 6, 0])
+    style.configure(
+        "TNotebook.Tab",
+        background="#171e2f",
+        foreground="#a4b1cd",
+        bordercolor="#273147",
+        lightcolor="#232d45",
+        darkcolor="#0d111b",
+        padding=[6, 3] if compact else [13, 6],
+        font=get_sys_font(8 if compact else 9, "bold"),
+        focuscolor="none",
+    )
+    style.map(
+        "TNotebook.Tab",
+        background=[("selected", "#d91b26"), ("active", "#24304a")],
+        foreground=[("selected", "#ffffff"), ("active", "#ffffff")],
+        bordercolor=[("selected", "#ff6b72"), ("active", "#4a5a80")],
+        expand=[("selected", [0, 2, 0, 0])],
+    )
+
+    # Inputs, Combobox, Checkbuttons, Radiobuttons
+    style.configure(
+        "TEntry",
+        fieldbackground=DARK_THEME["input_bg"],
+        background=DARK_THEME["input_bg"],
+        foreground="#f3f6fc",
+        insertcolor="#ff4757",
+        bordercolor="#2b354d",
+        lightcolor="#2b354d",
+        darkcolor="#070a10",
+        padding=4,
+    )
+    style.map("TEntry", bordercolor=[("focus", "#ff4757")], lightcolor=[("focus", "#ff4757")])
+
+    style.configure(
+        "TCombobox",
+        fieldbackground=DARK_THEME["input_bg"],
+        background="#1d263b",
+        foreground="#f3f6fc",
+        arrowcolor="#ff6b72",
+        bordercolor="#2b354d",
+        lightcolor="#2b354d",
+        darkcolor="#070a10",
+        padding=4,
+    )
+    style.map(
+        "TCombobox",
+        fieldbackground=[("readonly", DARK_THEME["input_bg"])],
+        foreground=[("readonly", "#f3f6fc")],
+        background=[("active", "#293552")],
+        bordercolor=[("focus", "#ff4757")],
+    )
+
+    style.configure("TCheckbutton", background=DARK_THEME["card_bg"], foreground="#d4dcf0")
+    style.map("TCheckbutton", background=[("active", DARK_THEME["card_alt"])], foreground=[("active", "#ffffff")])
+    style.configure("TRadiobutton", background=DARK_THEME["card_bg"], foreground="#d4dcf0")
+    style.map("TRadiobutton", background=[("active", DARK_THEME["card_alt"])], foreground=[("active", "#ffffff")])
+
+    # Scrollbars & Treeview
+    style.configure(
+        "Vertical.TScrollbar",
+        background="#2f3a54",
+        troughcolor="#101521",
+        bordercolor="#101521",
+        arrowcolor="#b4bfd6",
+        gripcount=0,
+        width=9,
+    )
+    style.map("Vertical.TScrollbar", background=[("active", "#e5242b"), ("pressed", "#ff4b55")])
+    style.configure(
+        "Horizontal.TScrollbar",
+        background="#2f3a54",
+        troughcolor="#101521",
+        bordercolor="#101521",
+        arrowcolor="#b4bfd6",
+        gripcount=0,
+        width=9,
+    )
+    style.map("Horizontal.TScrollbar", background=[("active", "#e5242b"), ("pressed", "#ff4b55")])
+
+    style.configure(
+        "Treeview",
+        background="#0d121c",
+        fieldbackground="#0d121c",
+        foreground="#eef2fa",
+        bordercolor="#253048",
+        rowheight=23,
+    )
+    style.map("Treeview", background=[("selected", "#b8141d")], foreground=[("selected", "#ffffff")])
+    style.configure(
+        "Treeview.Heading",
+        background="#1d263b",
+        foreground="#e6ecf8",
+        bordercolor="#2d3954",
+        font=get_sys_font(8, "bold"),
+        relief="raised",
+    )
+    style.map("Treeview.Heading", background=[("active", "#283552")])
+
+
+def apply_dark_glass_theme(widget):
+    """Recursively theme Tk/ttk widget tree into the 3D dark-glass crimson-glow look."""
+    if not widget:
+        return
+    try:
+        if not widget.winfo_exists():
+            return
+    except Exception:
+        return
+
+    if getattr(widget, "_abi_custom_painted", False):
+        return
+
+    if isinstance(widget, (tk.Tk, tk.Toplevel)):
+        _apply_dark_titlebar(widget)
+        _configure_dark_glass_ttk_styles(widget)
+
+    if not _is_color_swatch_widget(widget):
+        cls_name = widget.winfo_class()
+        try:
+            cur_bg = str(widget.cget("bg")).strip().lower()
+        except Exception:
+            cur_bg = ""
+        try:
+            cur_fg = str(widget.cget("fg")).strip().lower()
+        except Exception:
+            cur_fg = ""
+
+        if cls_name == "Canvas":
+            if cur_bg in ("#ffffff", "#f1f5f9", "#f8fafc", "#cbd5e1", "#e2e8f0", "#64748b", "#94a3b8", "systembuttonface"):
+                try:
+                    widget.configure(bg=DARK_THEME["pane_bg"], highlightthickness=0)
+                except Exception:
+                    pass
+        elif cls_name == "Frame":
+            new_bg = _LIGHT_TO_DARK_BG.get(cur_bg, cur_bg if cur_bg.startswith("#1") or cur_bg.startswith("#0") or cur_bg.startswith("#2") else DARK_THEME["pane_bg"])
+            try:
+                rel = str(widget.cget("relief")).lower()
+                if rel in ("raised", "groove", "solid", "ridge"):
+                    if new_bg == DARK_THEME["pane_bg"]:
+                        new_bg = DARK_THEME["card_bg"]
+                    widget.configure(
+                        bg=new_bg,
+                        highlightbackground="#2b354d",
+                        highlightcolor="#3c4a6b",
+                        highlightthickness=1,
+                    )
+                else:
+                    widget.configure(bg=new_bg)
+            except Exception:
+                pass
+        elif cls_name == "Label":
+            new_bg = _LIGHT_TO_DARK_BG.get(cur_bg)
+            new_fg = _LIGHT_TO_DARK_FG.get(cur_fg)
+            kw = {}
+            if new_bg:
+                kw["bg"] = new_bg
+            elif not cur_bg or cur_bg == "systembuttonface":
+                kw["bg"] = DARK_THEME["card_bg"]
+            if new_fg:
+                kw["fg"] = new_fg
+            if kw:
+                try:
+                    widget.configure(**kw)
+                except Exception:
+                    pass
+        elif cls_name in ("Checkbutton", "Radiobutton"):
+            new_bg = _LIGHT_TO_DARK_BG.get(cur_bg, DARK_THEME["card_bg"])
+            new_fg = _LIGHT_TO_DARK_FG.get(cur_fg, "#d4dcf0")
+            try:
+                widget.configure(
+                    bg=new_bg,
+                    fg=new_fg,
+                    activebackground=DARK_THEME["card_alt"],
+                    activeforeground="#ffffff",
+                    selectcolor=DARK_THEME["input_bg"],
+                    highlightthickness=0,
+                    cursor="hand2",
+                )
+            except Exception:
+                pass
+        elif cls_name == "Button":
+            if not getattr(widget, "_abi_keep_bg", False):
+                try:
+                    widget.configure(
+                        bg="#20283c",
+                        fg="#e6ecf8",
+                        activebackground="#d91b26",
+                        activeforeground="#ffffff",
+                        relief=tk.RAISED,
+                        bd=1,
+                        highlightbackground="#445376",
+                        cursor="hand2",
+                    )
+                except Exception:
+                    pass
+        elif cls_name == "Scale":
+            new_bg = _LIGHT_TO_DARK_BG.get(cur_bg, DARK_THEME["card_bg"])
+            try:
+                widget.configure(
+                    bg=new_bg,
+                    fg=DARK_THEME["text_fg"],
+                    troughcolor=DARK_THEME["input_bg"],
+                    activebackground=DARK_THEME["crimson_hi"],
+                    highlightthickness=0,
+                )
+            except Exception:
+                pass
+        elif cls_name in ("Listbox", "Text"):
+            try:
+                widget.configure(
+                    bg=DARK_THEME["input_bg"],
+                    fg="#e8eef9",
+                    selectbackground=DARK_THEME["crimson_mid"],
+                    selectforeground="#ffffff",
+                    highlightbackground="#253048",
+                    highlightcolor=DARK_THEME["focus_ring"],
+                    highlightthickness=1,
+                    bd=0,
+                )
+                if cls_name == "Text":
+                    widget.configure(insertbackground="#ff4757")
+            except Exception:
+                pass
+        elif cls_name == "Entry":
+            try:
+                widget.configure(
+                    bg=DARK_THEME["input_bg"],
+                    fg="#f3f6fc",
+                    insertbackground="#ff4757",
+                    selectbackground=DARK_THEME["crimson_mid"],
+                    selectforeground="#ffffff",
+                    highlightbackground="#2b354d",
+                    highlightcolor=DARK_THEME["focus_ring"],
+                    highlightthickness=1,
+                    bd=1,
+                )
+            except Exception:
+                pass
+        elif cls_name == "TButton":
+            try:
+                widget.configure(cursor="hand2")
+            except Exception:
+                pass
+
+    try:
+        children = widget.winfo_children()
+    except Exception:
+        children = []
+    for ch in children:
+        apply_dark_glass_theme(ch)
+
+
+class AnimatedHeaderBanner(tk.Frame):
+    """3D metallic dark-glass header with pulsing crimson halo, diagonal light sweep & live LED pill."""
+
+    def __init__(
+        self,
+        parent,
+        title: str = "A B INFOTECH",
+        subtitle: str = "— PDF Sign & All-in-One Power Suite",
+        tier_text: str = "PRO",
+        is_pro: bool = True,
+        logo_pil=None,
+        compact: bool = False,
+        tiny: bool = False,
+    ):
+        self._compact = bool(compact)
+        self._tiny = bool(tiny)
+        self._bar_h = 54 if self._tiny else (64 if self._compact else 78)
+        super().__init__(parent, bg=DARK_THEME["root_bg"], height=self._bar_h)
+        self._abi_custom_painted = True
+        self.pack_propagate(False)
+
+        self._title = title
+        self._subtitle = subtitle
+        self._tier_text = tier_text
+        self._is_pro = is_pro
+        self._status_text = "Ready"
+        self._led_state = "idle"
+        self._phase = 0.0
+        self._tick_count = 0
+
+        self._logo_pil = logo_pil
+        self._logo_tk = None
+        self._bg_tk = None
+        self._sweep_tk = None
+        self._halo_frames = []
+        self._led_frames = {}
+        self._sweep_id = None
+        self._halo_id = None
+        self._led_glow_id = None
+        self._led_core_id = None
+        self._pill_txt_id = None
+        self._pill_items = []
+        self._btn_win_id = None
+        self._last_size = (0, 0)
+
+        self._cv = tk.Canvas(self, bg=DARK_THEME["root_bg"], highlightthickness=0, bd=0)
+        self._cv._abi_custom_painted = True
+        self._cv.pack(fill=tk.BOTH, expand=True)
+
+        # Docked right action button container (buttons packed externally into self.btn_box)
+        self.btn_box = tk.Frame(self._cv, bg="#131928")
+        self.btn_box._abi_custom_painted = True
+
+        self._prepare_sprites()
+        self._cv.bind("<Configure>", self._on_resize)
+        self._after_id = self.after(40, self._tick)
+
+    def _prepare_sprites(self):
+        try:
+            from PIL import Image as PIL_Image, ImageDraw as PIL_Draw
+            # 1. Pre-render 16 radial crimson halo frames behind logo
+            h_sz = 92 if self._compact else 132
+            self._halo_frames = []
+            for idx in range(16):
+                pulse = 0.5 + 0.5 * math.sin((idx / 16.0) * 2.0 * math.pi)
+                max_a = int(85 + 75 * pulse)
+                im = PIL_Image.new("RGBA", (h_sz, h_sz), (0, 0, 0, 0))
+                dr = PIL_Draw.Draw(im)
+                steps = 14
+                for s in range(steps, 0, -1):
+                    frac = s / steps
+                    r = int((h_sz / 2) * frac)
+                    a = int(max_a * ((1.0 - frac) ** 1.7))
+                    cx = h_sz // 2
+                    dr.ellipse([cx - r, cx - r, cx + r, cx + r], fill=(235, 36, 48, a))
+                self._halo_frames.append(ImageTk.PhotoImage(im))
+
+            # 2. Pre-render diagonal specular light-sweep sprite
+            sw, sh = 240, self._bar_h - 6
+            sweep = PIL_Image.new("RGBA", (sw, sh), (0, 0, 0, 0))
+            sdr = PIL_Draw.Draw(sweep)
+            for x in range(sw):
+                u = x / max(1, sw - 1)
+                dist = abs(u - 0.5) * 2.0
+                if dist < 1.0:
+                    w_alpha = int(18 * ((1.0 - dist) ** 1.8))
+                    r_alpha = int(28 * ((1.0 - min(1.0, dist * 1.8)) ** 2.0))
+                    r_col = 255
+                    g_col = int(255 - 125 * (r_alpha / 28.0))
+                    b_col = int(255 - 120 * (r_alpha / 28.0))
+                    a_tot = min(40, w_alpha + r_alpha)
+                    skew = 26
+                    sdr.line([(x + skew, 0), (x - skew, sh)], fill=(r_col, g_col, b_col, a_tot), width=1)
+            self._sweep_tk = ImageTk.PhotoImage(sweep)
+
+            # 3. Pre-render pulsing LED glow sprites per state
+            led_rgb = {
+                "online": (46, 229, 157),
+                "busy": (255, 184, 77),
+                "idle": (255, 75, 85),
+            }
+            self._led_frames = {}
+            for st, (rr, gg, bb) in led_rgb.items():
+                frames = []
+                for idx in range(8):
+                    p = 0.5 + 0.5 * math.sin((idx / 8.0) * 2.0 * math.pi)
+                    lsz = 22
+                    lim = PIL_Image.new("RGBA", (lsz, lsz), (0, 0, 0, 0))
+                    ldr = PIL_Draw.Draw(lim)
+                    for r in range(10, 1, -1):
+                        a = int((140 + 85 * p) * ((1.0 - r / 10.5) ** 1.6))
+                        ldr.ellipse([11 - r, 11 - r, 11 + r, 11 + r], fill=(rr, gg, bb, a))
+                    frames.append(ImageTk.PhotoImage(lim))
+                self._led_frames[st] = frames
+        except Exception as e:
+            logger.debug(f"Banner sprite prep fallback: {e}")
+
+    def set_status(self, text: str, led_state: str = "idle"):
+        self._status_text = text or "Ready"
+        self._led_state = led_state if led_state in ("idle", "busy", "online") else "idle"
+        try:
+            if self._pill_txt_id and self._cv.winfo_exists():
+                disp = self._status_text if len(self._status_text) <= 22 else (self._status_text[:19] + "...")
+                self._cv.itemconfigure(self._pill_txt_id, text=disp)
+                core_col = {"online": "#2ee59d", "busy": "#ffb84d", "idle": "#ff4b55"}.get(self._led_state, "#ff4b55")
+                if self._led_core_id:
+                    self._cv.itemconfigure(self._led_core_id, fill=core_col)
+        except Exception:
+            pass
+
+    def _on_resize(self, event=None):
+        w = max(240, self._cv.winfo_width())
+        h = self._bar_h
+        if (w, h) == self._last_size:
+            return
+        self._last_size = (w, h)
+        self._rebuild_static_layers(w, h)
+
+    def _rebuild_static_layers(self, w: int, h: int):
+        self._cv.delete("all")
+        self._pill_items = []
+        self._pill_txt_id = None
+        self._led_glow_id = None
+        self._led_core_id = None
+
+        try:
+            from PIL import Image as PIL_Image, ImageDraw as PIL_Draw
+            card = PIL_Image.new("RGBA", (w, h), (11, 14, 22, 255))
+            # Vertical metallic dark-glass gradient (#20283d -> #141a29 -> #0d111b)
+            col_grad = PIL_Image.new("RGBA", (1, max(1, h - 6)))
+            c_top = (32, 40, 61)
+            c_mid = (20, 26, 41)
+            c_bot = (13, 17, 27)
+            gh = h - 6
+            for y in range(gh):
+                t = y / max(1, gh - 1)
+                if t <= 0.55:
+                    u = t / 0.55
+                    rgb = tuple(int(c_top[i] + (c_mid[i] - c_top[i]) * u) for i in range(3))
+                else:
+                    u = (t - 0.55) / 0.45
+                    rgb = tuple(int(c_mid[i] + (c_bot[i] - c_mid[i]) * u) for i in range(3))
+                col_grad.putpixel((0, y), rgb + (255,))
+            grad_rect = col_grad.resize((max(1, w - 4), gh))
+            mask = PIL_Image.new("L", (max(1, w - 4), gh), 0)
+            PIL_Draw.Draw(mask).rounded_rectangle([0, 0, w - 5, gh - 1], radius=13, fill=255)
+            card.paste(grad_rect, (2, 2), mask)
+
+            dr = PIL_Draw.Draw(card)
+            dr.rounded_rectangle([2, 2, w - 3, h - 4], radius=13, outline=(255, 255, 255, 45), width=1)
+            dr.line([(16, h - 4), (w - 16, h - 4)], fill=(229, 36, 43, 210), width=2)
+
+            # 3D metallic logo badge
+            bx0 = 8 if self._compact else 14
+            by0 = 6 if self._compact else 9
+            bw = 40 if self._tiny else (46 if self._compact else 56)
+            bh = h - by0 * 2 - 2
+            badge_col = PIL_Image.new("RGBA", (1, max(1, bh)))
+            for y in range(max(1, bh)):
+                u = y / max(1, bh - 1)
+                badge_col.putpixel((0, y), (int(255 - 28 * u), int(255 - 23 * u), int(255 - 13 * u), 255))
+            bmask = PIL_Image.new("L", (bw, bh), 0)
+            PIL_Draw.Draw(bmask).rounded_rectangle([0, 0, bw - 1, bh - 1], radius=10, fill=255)
+            card.paste(badge_col.resize((bw, bh)), (bx0, by0), bmask)
+            dr.rounded_rectangle([bx0, by0, bx0 + bw - 1, by0 + bh - 1], radius=10, outline=(255, 90, 98, 190), width=2)
+
+            self._bg_tk = ImageTk.PhotoImage(card)
+            self._cv.create_image(0, 0, anchor=tk.NW, image=self._bg_tk)
+        except Exception:
+            bx0, by0, bw, bh = 12, 9, 48, h - 20
+            self._cv.create_rectangle(2, 2, w - 3, h - 4, fill="#141a29", outline="#323f5c", width=1)
+            self._cv.create_line(14, h - 4, w - 14, h - 4, fill="#e5242b", width=2)
+            self._cv.create_rectangle(bx0, by0, bx0 + bw, by0 + bh, fill="#f1f5f9", outline="#ff5a62", width=2)
+
+        # Halo sprite behind badge + sweep sprite over metallic background
+        logo_cx = bx0 + bw // 2
+        logo_cy = by0 + bh // 2
+        if self._halo_frames:
+            self._halo_id = self._cv.create_image(logo_cx, logo_cy, anchor=tk.CENTER, image=self._halo_frames[0])
+        if self._sweep_tk:
+            self._sweep_id = self._cv.create_image(-200, 2, anchor=tk.NW, image=self._sweep_tk)
+
+        # Logo image inside badge
+        if self._logo_pil is not None:
+            try:
+                im = self._logo_pil.copy()
+                im.thumbnail((bw - 8, bh - 8), Image.Resampling.LANCZOS)
+                self._logo_tk = ImageTk.PhotoImage(im)
+                self._cv.create_image(logo_cx, logo_cy, anchor=tk.CENTER, image=self._logo_tk)
+            except Exception:
+                pass
+
+        # Title, Subtitle & Tier Badge directly on Canvas so light sweep flows smoothly!
+        tx = bx0 + bw + (8 if self._compact else 14)
+        if self._tiny:
+            self._cv.create_text(tx, h // 2 - 2, anchor=tk.W, text=self._title, fill="#ffffff", font=get_sys_font(10, "bold"))
+            badge_x = tx + 106
+            badge_y = h // 2 - 2
+        else:
+            self._cv.create_text(tx, 22 if not self._compact else 18, anchor=tk.W, text=self._title, fill="#ffffff", font=get_sys_font(12 if self._compact else 14, "bold"))
+            self._cv.create_text(tx, 47 if not self._compact else 40, anchor=tk.W, text=self._subtitle, fill="#9fb0d1", font=get_sys_font(8 if self._compact else 9))
+            badge_x = tx + (118 if self._compact else 138)
+            badge_y = 22 if not self._compact else 18
+
+        if not self._tiny:
+            pill_bg = "#0f241c" if self._is_pro else "#241d11"
+            pill_fg = "#34d399" if self._is_pro else "#fbbf24"
+            pill_bd = "#10b981" if self._is_pro else "#f59e0b"
+            pw = max(92, len(self._tier_text) * 7 + 16)
+            self._cv.create_rectangle(badge_x, badge_y - 10, badge_x + pw, badge_y + 10, fill=pill_bg, outline=pill_bd, width=1)
+            self._cv.create_text(badge_x + pw // 2, badge_y, anchor=tk.CENTER, text=self._tier_text, fill=pill_fg, font=get_sys_font(7 if self._compact else 8, "bold"))
+
+        # Right-docked action buttons frame
+        self.btn_box.update_idletasks()
+        btn_req_w = max(240, self.btn_box.winfo_reqwidth())
+        self._btn_win_id = self._cv.create_window(w - 14, h // 2 - 1, anchor=tk.E, window=self.btn_box)
+
+        # Glowing Status LED Pill (rendered cleanly to the left of btn_box when space permits)
+        min_title_end = tx + (260 if self._compact else 300)
+        pill_w = 178
+        px2 = w - btn_req_w - 24
+        px1 = px2 - pill_w
+        if px1 > min_title_end + 10 and not self._tiny:
+            py1, py2 = h // 2 - 15, h // 2 + 13
+            r_box = self._cv.create_rectangle(px1, py1, px2, py2, fill="#0a0e16", outline="#2b354d", width=1)
+            led_cx = px1 + 16
+            led_cy = (py1 + py2) // 2
+            frames = self._led_frames.get(self._led_state, [])
+            if frames:
+                self._led_glow_id = self._cv.create_image(led_cx, led_cy, anchor=tk.CENTER, image=frames[0])
+            core_col = {"online": "#2ee59d", "busy": "#ffb84d", "idle": "#ff4b55"}.get(self._led_state, "#ff4b55")
+            self._led_core_id = self._cv.create_oval(led_cx - 4, led_cy - 4, led_cx + 4, led_cy + 4, fill=core_col, outline="")
+            disp = self._status_text if len(self._status_text) <= 19 else (self._status_text[:16] + "...")
+            self._pill_txt_id = self._cv.create_text(px1 + 29, led_cy, anchor=tk.W, text=disp, fill="#e5ecfa", font=get_sys_font(8, "bold"))
+            self._pill_items = [r_box, self._led_glow_id, self._led_core_id, self._pill_txt_id]
+
+    def _tick(self):
+        try:
+            if not self.winfo_exists():
+                return
+        except Exception:
+            return
+        self._phase = (self._phase + 0.014) % 1.0
+        self._tick_count += 1
+        w = max(240, self._last_size[0] or self._cv.winfo_width())
+        try:
+            if self._sweep_id:
+                sx = int(-240 + self._phase * (w + 260))
+                self._cv.coords(self._sweep_id, sx, 2)
+            if self._halo_id and self._halo_frames:
+                fidx = int(self._phase * len(self._halo_frames)) % len(self._halo_frames)
+                self._cv.itemconfigure(self._halo_id, image=self._halo_frames[fidx])
+            if self._led_glow_id:
+                frames = self._led_frames.get(self._led_state, [])
+                if frames:
+                    lidx = int(self._phase * 2.0 * len(frames)) % len(frames)
+                    self._cv.itemconfigure(self._led_glow_id, image=frames[lidx])
+            if self._tick_count % 38 == 0 and self._led_state != "busy":
+                srv_on = bool(globals().get("local_api_server") and getattr(local_api_server, "is_running", False))
+                self.set_status("API Online :5000" if srv_on else "API Paused", "online" if srv_on else "idle")
+        except Exception:
+            pass
+        self._after_id = self.after(42, self._tick)
+
+
+class ShimmerProgressBar(tk.Frame):
+    """Animated crimson glowing shimmer bar under header during active tasks."""
+
+    def __init__(self, parent):
+        super().__init__(parent, bg="#141b2b", height=4)
+        self._abi_custom_painted = True
+        self.pack_propagate(False)
+        self._active = False
+        self._pos = 0.0
+        self._beam_tk = None
+        self._beam_id = None
+        self._cv = tk.Canvas(self, bg="#141b2b", height=4, highlightthickness=0, bd=0)
+        self._cv._abi_custom_painted = True
+        self._cv.pack(fill=tk.BOTH, expand=True)
+        self._prepare_beam()
+
+    def _prepare_beam(self):
+        try:
+            from PIL import Image as PIL_Image
+            bw, bh = 220, 4
+            beam = PIL_Image.new("RGBA", (bw, bh), (0, 0, 0, 0))
+            for x in range(bw):
+                u = x / max(1, bw - 1)
+                dist = abs(u - 0.5) * 2.0
+                if dist < 1.0:
+                    intensity = (1.0 - dist) ** 1.4
+                    r = int(229 + 26 * intensity)
+                    g = int(36 + 52 * intensity)
+                    b = int(43 + 52 * intensity)
+                    a = int(255 * intensity)
+                    for y in range(bh):
+                        beam.putpixel((x, y), (r, g, b, a))
+            self._beam_tk = ImageTk.PhotoImage(beam)
+            self._beam_id = self._cv.create_image(-240, 0, anchor=tk.NW, image=self._beam_tk, state="hidden")
+        except Exception:
+            self._beam_id = self._cv.create_rectangle(-220, 0, 0, 4, fill="#ff555f", outline="", state="hidden")
+
+    def set_active(self, active: bool):
+        self._active = bool(active)
+        try:
+            if not self.winfo_exists():
+                return
+            if self._beam_id:
+                self._cv.itemconfigure(self._beam_id, state="normal" if self._active else "hidden")
+            if self._active:
+                self._step()
+        except Exception:
+            pass
+
+    def pulse_once(self, duration_ms: int = 1800):
+        self.set_active(True)
+        try:
+            self.after(duration_ms, lambda: self.set_active(False))
+        except Exception:
+            pass
+
+    def _step(self):
+        try:
+            if not self._active or not self.winfo_exists():
+                return
+            self._pos = (self._pos + 0.03) % 1.0
+            w = max(240, self._cv.winfo_width())
+            x = int(-220 + self._pos * (w + 240))
+            if self._beam_tk:
+                self._cv.coords(self._beam_id, x, 0)
+            else:
+                self._cv.coords(self._beam_id, x, 0, x + 220, 4)
+            self.after(25, self._step)
+        except Exception:
+            pass
+
+
 # Screen-adaptive layout helpers (works cleanly on 7-inch 800x480/1024x600 up to desktop/Retina displays)
 def _get_screen_metrics(widget):
     try:
@@ -2599,6 +3410,12 @@ def load_abinfotech_logo(max_size=(160, 140)):
 
 
 def apply_app_icon(window):
+    _apply_dark_titlebar(window)
+    try:
+        if not isinstance(window, tk.Tk):
+            window.after(25, lambda w=window: apply_dark_glass_theme(w))
+    except Exception:
+        pass
     """Apply high-res A B INFOTECH PNG icon to Tk / Toplevel windows on Linux."""
     if not window:
         return
@@ -13515,6 +14332,7 @@ class MaskMakerFrame(tk.Frame):
         )
         mode_combo.pack(side=tk.LEFT, padx=6, fill=tk.X, expand=True)
         self.btn_color = tk.Button(m_row, text="🎨", bg=self.mask_color_hex, fg="#FFFFFF", width=3, command=self._pick_mask_color)
+        self.btn_color._abi_keep_bg = True
         self.btn_color.pack(side=tk.RIGHT)
 
         sl_row = tk.Frame(s_card, bg="#F8FAFC")
@@ -14610,6 +15428,7 @@ class TransparentPngFrame(tk.Frame):
         clr_row = tk.Frame(c_card, bg="#F8FAFC")
         clr_row.pack(fill=tk.X, pady=(0, 4))
         self.lbl_swatch = tk.Label(clr_row, text="  ", bg="#FFFFFF", width=4, relief=tk.SOLID, bd=1)
+        self.lbl_swatch._abi_keep_bg = True
         self.lbl_swatch.pack(side=tk.LEFT, padx=(0, 6))
         ent_hex = ttk.Entry(clr_row, textvariable=self.target_hex_var, width=10, font=get_sys_font(9, "bold"))
         ent_hex.pack(side=tk.LEFT, padx=(0, 4))
@@ -15280,100 +16099,13 @@ class VisualPdfSignerApp:
 
 
     def _configure_styles(self):
-
-        style = ttk.Style(self.root)
-
-        if 'clam' in style.theme_names():
-
-            style.theme_use('clam')
-
-
-
-        # 3D Primary Button Style
-
-        style.configure("Primary3D.TButton",
-
-            font=get_sys_font(9, "bold"),
-
-            background="#0284C7",
-
-            foreground="#FFFFFF",
-
-            borderwidth=1,
-
-            focuscolor="none",
-
-            relief="raised",
-
-            padding=6
-
-        )
-
-        style.map("Primary3D.TButton",
-
-            background=[("active", "#0369A1"), ("pressed", "#075985")],
-
-            relief=[("pressed", "sunken"), ("!pressed", "raised")]
-
-        )
-
-
-
-        # 3D Tool Button Style
-
-        style.configure("Tool3D.TButton",
-
-            font=get_sys_font(8, "bold"),
-
-            background="#E2E8F0",
-
-            foreground="#1E293B",
-
-            borderwidth=1,
-
-            focuscolor="none",
-
-            relief="raised",
-
-            padding=4
-
-        )
-
-        style.map("Tool3D.TButton",
-
-            background=[("active", "#CBD5E1"), ("pressed", "#94A3B8")],
-
-            relief=[("pressed", "sunken"), ("!pressed", "raised")]
-
-        )
-
-
-
-        # Buy DSC Golden Button Style
-
-        style.configure("BuyDSC.TButton",
-
-            font=get_sys_font(8, "bold"),
-
-            background="#F59E0B",
-
-            foreground="#78350F",
-
-            borderwidth=1,
-
-            relief="raised",
-
-            padding=4
-
-        )
-
-        style.map("BuyDSC.TButton",
-
-            background=[("active", "#D97706"), ("pressed", "#B45309")]
-
-        )
-
-
+        compact = False
+        if CURRENT_OS != "Windows":
+            try:
+                compact = _get_screen_metrics(self.root).get("is_compact", False)
+            except Exception:
+                compact = False
+        _configure_dark_glass_ttk_styles(self.root, compact=compact)
 
     def _apply_window_icon(self, window):
 
@@ -15525,6 +16257,7 @@ class VisualPdfSignerApp:
 
 
         tk.Label(outer, text="Helpline: +91 7016797720  |  sales@a-b-infotech.in", font=get_sys_font(7), fg="#64748B", bg="#FFFFFF").pack(pady=(12, 0))
+        apply_dark_glass_theme(self.act_win)
 
 
 
@@ -15693,79 +16426,40 @@ class VisualPdfSignerApp:
 
         # ----------------------------------------------------
 
-        # TOP HEADER BAR: Real Logo + Title + Buttons
-
+        # TOP HEADER BAR: 3D Metallic Dark-Glass Animated Banner + Shimmer Bar
         # ----------------------------------------------------
-
-        header_bar = tk.Frame(self.root, bg="#1E3A8A", padx=8 if is_compact else 12, pady=4 if is_compact else 6)
-
-        header_bar.pack(side=tk.TOP, fill=tk.X)
-
-
-
-        title_box = tk.Frame(header_bar, bg="#1E3A8A")
-
-        title_box.pack(side=tk.LEFT, fill=tk.Y)
-
-
-
-        # High-res Header Logo
-
-        logo_dim = (26, 26) if is_compact else (40, 40)
-        self.tk_header_logo = load_abinfotech_logo(max_size=logo_dim)
-
-        if self.tk_header_logo:
-
-            lbl_logo = tk.Label(title_box, image=self.tk_header_logo, bg="#1E3A8A")
-
-            lbl_logo.pack(side=tk.LEFT, padx=(0, 6))
-
-        else:
-
-            tk.Label(title_box, text="⚡", font=get_sys_font(12 if is_compact else 14, "bold"), fg="#38BDF8", bg="#1E3A8A").pack(side=tk.LEFT, padx=(0, 6))
-
-
-
-        tk.Label(title_box, text="A B INFOTECH", font=get_sys_font(11 if is_tiny else 13, "bold"), fg="#FFFFFF", bg="#1E3A8A").pack(side=tk.LEFT)
-
-        if not is_tiny:
-            sub_txt = "— PDF Signer" if is_compact else "— PDF Sign & All-in-One Power Suite"
-            tk.Label(title_box, text=sub_txt, font=get_sys_font(9 if is_compact else 10), fg="#BFDBFE", bg="#1E3A8A").pack(side=tk.LEFT, padx=(4, 6))
-
-
-
         tier_lbl = LicenseManager.get_tier_label()
-
-        badge_fg = "#10B981" if tier_lbl == "Pro" else "#F59E0B"
-
-        badge_bg = "#064E3B" if tier_lbl == "Pro" else "#78350F"
-
-        lic_badge = tk.Label(title_box, text=f"v{APP_VERSION} {tier_lbl.upper()}", font=get_sys_font(7 if is_compact else 8, "bold"), fg=badge_fg, bg=badge_bg, padx=5, pady=1, relief=tk.SOLID, bd=1)
-
-        lic_badge.pack(side=tk.LEFT, padx=(4, 0))
-
-
-
-        # Right Header Buttons
-
-        btn_box = tk.Frame(header_bar, bg="#1E3A8A")
-
-        btn_box.pack(side=tk.RIGHT, fill=tk.Y)
-
-
-
-        b_pad = 2 if is_compact else 4
+        is_pro = (tier_lbl.lower() == "pro")
+        logo_pil = None
+        for _cand in (_find_resource_file("image_546aa0.png", "app_icon.png", "icon.png"), os.path.join(APP_DIR, "system_cache.ico")):
+            if _cand and os.path.exists(_cand):
+                try:
+                    logo_pil = Image.open(_cand)
+                    break
+                except Exception:
+                    pass
+        self.header_banner = AnimatedHeaderBanner(
+            self.root,
+            title="A B INFOTECH",
+            subtitle="— PDF Signer" if is_compact else "— PDF Sign & All-in-One Power Suite",
+            tier_text=f"v{APP_VERSION} {tier_lbl.upper()}",
+            is_pro=is_pro,
+            logo_pil=logo_pil,
+            compact=is_compact,
+            tiny=is_tiny,
+        )
+        self.header_banner.pack(side=tk.TOP, fill=tk.X, padx=4 if is_compact else 6, pady=(4 if is_compact else 6, 0))
+        btn_box = self.header_banner.btn_box
+        b_pad = 2 if is_compact else 3
         ttk.Button(btn_box, text="🛒 Buy" if is_compact else "🛒 Buy DSC / License", style="BuyDSC.TButton", command=self.open_buy_dsc).pack(side=tk.LEFT, padx=b_pad)
-
         ttk.Button(btn_box, text="🛠️ Drivers" if is_compact else "🛠️ Token Drivers", style="Tool3D.TButton", command=self.show_driver_shortcuts_dialog).pack(side=tk.LEFT, padx=b_pad)
-
-        ttk.Button(btn_box, text="💬 Help" if is_compact else "💬 WhatsApp: +91 7016797720", style="Tool3D.TButton", command=self.open_whatsapp).pack(side=tk.LEFT, padx=b_pad)
-
+        ttk.Button(btn_box, text="💬 Help" if is_compact else "💬 WhatsApp", style="Tool3D.TButton", command=self.open_whatsapp).pack(side=tk.LEFT, padx=b_pad)
         ttk.Button(btn_box, text="⚙️ Settings", style="Tool3D.TButton", command=self.open_settings_dialog).pack(side=tk.LEFT, padx=b_pad)
-
         ttk.Button(btn_box, text="🫥 Bg" if is_tiny else "🫥 Background", style="Tool3D.TButton", command=self.hide_window).pack(side=tk.LEFT, padx=b_pad)
 
-
+        self.shimmer_bar = ShimmerProgressBar(self.root)
+        self.shimmer_bar.pack(side=tk.TOP, fill=tk.X, padx=6, pady=(2, 2))
+        self.shimmer_bar.pulse_once(1800)
 
         # ----------------------------------------------------
 
@@ -15870,6 +16564,21 @@ class VisualPdfSignerApp:
         self.notebook.add(self.tab_about, text=" ℹ️ About & License ")
 
         self._build_tab_about(self.tab_about)
+
+        apply_dark_glass_theme(self.root)
+
+    def set_ui_activity(self, busy: bool, status_text: str = None):
+        try:
+            if hasattr(self, "shimmer_bar"):
+                self.shimmer_bar.set_active(busy)
+            if hasattr(self, "header_banner"):
+                if busy:
+                    self.header_banner.set_status(status_text or "Processing...", "busy")
+                else:
+                    srv_on = bool(globals().get("local_api_server") and getattr(local_api_server, "is_running", False))
+                    self.header_banner.set_status(status_text or ("API Online :5000" if srv_on else "Ready"), "online" if srv_on else "idle")
+        except Exception:
+            pass
 
 
 
@@ -17931,6 +18640,8 @@ class VisualPdfSignerApp:
     # ZERO-STORAGE DIRECT SEND & OFFLINE AI POPUP CHATBOT
     # =========================================================================
     def _on_file_output_ready(self, out_path):
+        if hasattr(self, "shimmer_bar"):
+            self.shimmer_bar.pulse_once(1400)
         if out_path and os.path.exists(out_path):
             self.last_output_path = out_path
             self._trigger_auto_send(out_path)
@@ -18199,6 +18910,7 @@ class VisualPdfSignerApp:
 
         cfg = DirectDeliveryManager.load_config()
 
+        self.set_ui_activity(True, "Sending WhatsApp...")
         def _worker():
             try:
                 digits = DirectDeliveryManager.send_whatsapp_direct(
@@ -18214,6 +18926,8 @@ class VisualPdfSignerApp:
                 logger.error(f"WhatsApp send error: {err_txt}")
                 if not silent and not from_ai:
                     self.root.after(0, lambda m=err_txt: messagebox.showerror("WhatsApp Direct Send Failed", m))
+            finally:
+                self.root.after(0, lambda: self.set_ui_activity(False))
 
         threading.Thread(target=_worker, daemon=True).start()
         return f"📲 Sending '{os.path.basename(fpath)}' fast to WhatsApp {phone} (zero storage)..."
@@ -18259,6 +18973,7 @@ class VisualPdfSignerApp:
             self._save_delivery_vars_to_disk()
             cfg = dict(self._delivery_cfg)
 
+        self.set_ui_activity(True, "Sending Email...")
         def _worker():
             try:
                 recips = DirectDeliveryManager.send_email_direct(
@@ -18273,6 +18988,8 @@ class VisualPdfSignerApp:
                 logger.error(f"Email send error: {err_txt}")
                 if not silent and not from_ai:
                     self.root.after(0, lambda m=err_txt: messagebox.showerror("Email Direct Send Failed", m))
+            finally:
+                self.root.after(0, lambda: self.set_ui_activity(False))
 
         threading.Thread(target=_worker, daemon=True).start()
         return f"📧 Sending '{os.path.basename(fpath)}' directly ({mode.upper()}) to {to_addr} (zero storage)..."
