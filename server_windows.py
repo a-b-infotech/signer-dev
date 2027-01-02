@@ -3118,7 +3118,7 @@ def _is_color_swatch_widget(w) -> bool:
         if isinstance(w, (tk.Label, tk.Button)):
             txt = str(w.cget("text")).strip()
             wd = str(w.cget("width")).strip()
-            if wd.isdigit() and int(wd) <= 4 and txt in ("", "🎨", "✕", "X"):
+            if wd.isdigit() and 1 <= int(wd) <= 4 and txt in ("", "🎨", "✕", "X"):
                 return True
     except Exception:
         pass
@@ -20044,8 +20044,12 @@ class VisualPdfSignerApp:
 
         self.lbl_compress_res.pack(anchor=tk.W)
 
+        ds_comp = tk.Frame(left, bg="#FFFFFF")
+        ds_comp.pack(fill=tk.X, pady=(6, 0))
+        ttk.Button(ds_comp, text="📲 Send WhatsApp", style="Tool3D.TButton", command=lambda: self._send_tab_file_whatsapp("compress")).pack(side=tk.LEFT, fill=tk.X, expand=True, padx=(0, 2))
+        ttk.Button(ds_comp, text="📧 Send Email", style="Tool3D.TButton", command=lambda: self._send_tab_file_email("compress")).pack(side=tk.RIGHT, fill=tk.X, expand=True, padx=(2, 0))
 
-
+        self.compress_last_output = ""
         self.compress_viewer = EmbeddedPdfViewer(right)
 
         self.compress_viewer.pack(fill=tk.BOTH, expand=True)
@@ -20073,6 +20077,7 @@ class VisualPdfSignerApp:
     def _clear_compress_pdf(self):
 
         self.compress_path_var.set("")
+        self.compress_last_output = ""
 
         self.lbl_compress_orig_size.config(text="")
 
@@ -20174,6 +20179,7 @@ class VisualPdfSignerApp:
 
                     self.lbl_compress_res.config(text=res_text, fg="#047857")
 
+                    self.compress_last_output = out_p
                     self.compress_viewer.load_pdf(out_p)
                     self._on_file_output_ready(out_p)
                     messagebox.showinfo("Compression Complete", info_msg)
@@ -20249,8 +20255,12 @@ class VisualPdfSignerApp:
 
         ttk.Button(left, text="📑 MERGE & SAVE AS ONE PDF", style="Primary3D.TButton", command=self.exec_merge).pack(fill=tk.X, ipady=4, pady=(10, 0))
 
+        ds_merge = tk.Frame(left, bg="#FFFFFF")
+        ds_merge.pack(fill=tk.X, pady=(6, 0))
+        ttk.Button(ds_merge, text="📲 Send WhatsApp", style="Tool3D.TButton", command=lambda: self._send_tab_file_whatsapp("merge")).pack(side=tk.LEFT, fill=tk.X, expand=True, padx=(0, 2))
+        ttk.Button(ds_merge, text="📧 Send Email", style="Tool3D.TButton", command=lambda: self._send_tab_file_email("merge")).pack(side=tk.RIGHT, fill=tk.X, expand=True, padx=(2, 0))
 
-
+        self.merge_last_output = ""
         self.merge_viewer = EmbeddedPdfViewer(right)
 
         self.merge_viewer.pack(fill=tk.BOTH, expand=True)
@@ -20394,6 +20404,7 @@ class VisualPdfSignerApp:
     def merge_clear_all(self):
 
         self.merge_pdf_list.clear()
+        self.merge_last_output = ""
 
         self.merge_listbox.delete(0, tk.END)
 
@@ -20487,6 +20498,7 @@ class VisualPdfSignerApp:
 
             merged.close()
 
+            self.merge_last_output = out_p
             self.merge_viewer.load_pdf(out_p)
             self._on_file_output_ready(out_p)
             messagebox.showinfo(
@@ -21676,6 +21688,31 @@ class VisualPdfSignerApp:
             pass
         self.root.wait_window(dlg)
         return result
+
+    def _resolve_tab_send_path(self, tab_name: str):
+        cands = []
+        if tab_name == "compress":
+            cands.extend([
+                getattr(self, "compress_last_output", None),
+                self.compress_path_var.get().strip() if hasattr(self, "compress_path_var") else None,
+            ])
+        elif tab_name == "merge":
+            cands.extend([
+                getattr(self, "merge_last_output", None),
+                getattr(getattr(self, "merge_viewer", None), "pdf_path", None),
+            ])
+            if getattr(self, "merge_pdf_list", None):
+                cands.append(self.merge_pdf_list[0])
+        for p in cands:
+            if p and os.path.isfile(p):
+                return p
+        return self._resolve_send_candidate_path()
+
+    def _send_tab_file_whatsapp(self, tab_name: str):
+        return self._send_file_whatsapp(file_path=self._resolve_tab_send_path(tab_name))
+
+    def _send_tab_file_email(self, tab_name: str):
+        return self._send_file_email(file_path=self._resolve_tab_send_path(tab_name))
 
     def _send_file_whatsapp(self, file_path=None, phone_override=None, from_ai=False, silent=False):
         fpath = file_path or self._resolve_send_candidate_path()
